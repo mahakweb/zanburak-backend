@@ -2,13 +2,26 @@
 
 namespace App\Http\Resources\Messenger;
 
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
 class MessageResource extends JsonResource
 {
+    protected ?User $forViewer = null;
+
+    public function forViewer(?User $viewer): static
+    {
+        $this->forViewer = $viewer;
+
+        return $this;
+    }
+
     public function toArray(Request $request): array
     {
+        $viewerId = $this->forViewer instanceof User
+            ? (int) $this->forViewer->id
+            : (int) optional($request->user())->id;
         $rawMeta = is_array($this->meta) ? $this->meta : [];
         if ($this->relationLoaded('media') && $this->media) {
             $rawMeta = array_merge($this->media->toMessageMeta(), $rawMeta);
@@ -47,22 +60,22 @@ class MessageResource extends JsonResource
             'edited_at' => $this->edited_at?->toIso8601String(),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),
-            'user' => new UserBriefResource($this->whenLoaded('user')),
+            'user' => $this->briefUser($this->whenLoaded('user')),
             'reactions' => $this->when(
                 $this->relationLoaded('reactions'),
-                function () {
+                function () use ($viewerId) {
                     return collect($this->reactions)
                         ->groupBy('emoji')
                         ->map(fn ($rows, $emoji) => [
                             'emoji' => $emoji,
                             'count' => $rows->count(),
-                            'me' => $rows->contains(fn ($r) => (int) $r->user_id === (int) optional(request()->user())->id),
+                            'me' => $rows->contains(fn ($r) => (int) $r->user_id === $viewerId),
                         ])
                         ->values();
                 }
             ),
             'forwarded_from' => $this->whenLoaded('forwardedFromUser', fn () => $this->forwardedFromUser
-                ? new UserBriefResource($this->forwardedFromUser)
+                ? $this->briefUser($this->forwardedFromUser)
                 : null),
             'reply_to' => $this->whenLoaded('replyTo', function () {
                 if (! $this->replyTo) {
@@ -89,7 +102,7 @@ class MessageResource extends JsonResource
                     'meta' => $replyMeta,
                     'deleted' => $this->replyTo->trashed(),
                     'user' => $this->replyTo->relationLoaded('user') && $this->replyTo->user
-                        ? new UserBriefResource($this->replyTo->user)
+                        ? $this->briefUser($this->replyTo->user)
                         : null,
                 ];
             }),
@@ -188,5 +201,23 @@ class MessageResource extends JsonResource
         }
 
         return $out;
+    }
+
+    /**
+     * Nested user briefs honor an explicit broadcast viewer instead of the
+     * HTTP sender on request()->user().
+     */
+    protected function briefUser(mixed $user): mixed
+    {
+        if (! $user || $user instanceof \Illuminate\Http\Resources\MissingValue) {
+            return $user;
+        }
+
+        $resource = new UserBriefResource($user);
+        if ($this->forViewer instanceof User) {
+            $resource->forViewer($this->forViewer);
+        }
+
+        return $resource;
     }
 }

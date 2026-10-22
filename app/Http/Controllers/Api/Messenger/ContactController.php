@@ -118,9 +118,10 @@ class ContactController extends Controller
             return response()->json(['message' => 'جستجو/مخاطبین غیرفعال است.'], 403);
         }
 
+        $identifier = trim((string) ($request->input('identifier') ?? $request->input('q') ?? ''));
+        $request->merge(['identifier' => $identifier]);
         $request->validate(['identifier' => 'required|string|max:150']);
 
-        $identifier = trim($request->input('identifier'));
         $found = $this->messenger->findUserByIdentifier($identifier);
 
         if ($found) {
@@ -148,9 +149,10 @@ class ContactController extends Controller
             return response()->json(['message' => 'بخش مخاطبین غیرفعال است.'], 403);
         }
 
+        $identifier = trim((string) ($request->input('identifier') ?? $request->input('q') ?? ''));
+        $request->merge(['identifier' => $identifier]);
         $request->validate(['identifier' => 'required|string|max:150']);
 
-        $identifier = trim($request->input('identifier'));
         $found = $this->messenger->findUserByIdentifier($identifier);
 
         if ($found) {

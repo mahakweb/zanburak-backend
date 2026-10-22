@@ -2,6 +2,7 @@
 
 namespace App\Services\Messenger;
 
+use App\Models\Contact;
 use App\Models\Conversation;
 use App\Models\ConversationAuditLog;
 use App\Models\ConversationBan;
@@ -92,6 +93,8 @@ class GroupChannelService
             throw new \InvalidArgumentException('One or more members were not found');
         }
 
+        $this->assertInvitesAllowed($owner, $memberIds);
+
         $conversation = DB::transaction(function () use ($owner, $type, $data, $title, $username, $memberIds, $defaultMemberRole, $isPublic) {
             $conversation = Conversation::create([
                 'type' => $type,
@@ -157,6 +160,7 @@ class GroupChannelService
         });
 
         $this->broadcastConversationUpdated($conversation);
+        $this->messenger->refreshParticipantMembershipCache($conversation);
 
         return $this->loadCommunity($conversation, $owner);
     }
@@ -369,6 +373,8 @@ class GroupChannelService
             throw new \InvalidArgumentException('One or more users were not found');
         }
 
+        $this->assertInvitesAllowed($actor, $ids);
+
         $role = $conversation->isChannel() ? 'subscriber' : 'member';
 
         foreach ($users as $target) {
@@ -419,6 +425,37 @@ class GroupChannelService
     // -------------------------------------------------------------------------
     // Membership
     // -------------------------------------------------------------------------
+
+    /**
+     * Blocked pairs cannot be invited through the API, even if the client hides them.
+     */
+    protected function assertInvitesAllowed(User $actor, $ids): void
+    {
+        $idList = collect($ids)
+            ->map(fn ($id) => (int) $id)
+            ->filter(fn ($id) => $id > 0 && $id !== (int) $actor->id)
+            ->unique()
+            ->values();
+
+        if ($idList->isEmpty()) {
+            return;
+        }
+
+        $blocked = Contact::query()
+            ->where('is_blocked', true)
+            ->where(function ($q) use ($actor, $idList) {
+                $q->where(function ($w) use ($actor, $idList) {
+                    $w->where('user_id', $actor->id)->whereIn('contact_user_id', $idList);
+                })->orWhere(function ($w) use ($actor, $idList) {
+                    $w->where('contact_user_id', $actor->id)->whereIn('user_id', $idList);
+                });
+            })
+            ->exists();
+
+        if ($blocked) {
+            throw new \InvalidArgumentException('One or more users cannot be added');
+        }
+    }
 
     public function listMembers(User $user, Conversation $conversation, ?string $role = null, int $perPage = 50): LengthAwarePaginator
     {
@@ -652,6 +689,8 @@ class GroupChannelService
             'conversation_id' => $conversation->id,
         ]);
 
+        $this->messenger->refreshParticipantMembershipCache($conversation, [(int) $user->id]);
+
         // Leaver cannot distribute a new key — ask a remaining member to rotate.
         $remainingId = DB::table('conversation_user')
             ->where('conversation_id', $conversation->id)
@@ -699,6 +738,7 @@ class GroupChannelService
         $this->messenger->emitEvent($userId, $conversation->id, 'conversation.deleted', [
             'conversation_id' => $conversation->id,
         ]);
+        $this->messenger->refreshParticipantMembershipCache($conversation, [(int) $userId]);
         $this->crypto->notifyKeyRotationNeeded($conversation->fresh(), 'member_kicked', (int) $actor->id);
     }
 
@@ -1066,6 +1106,7 @@ class GroupChannelService
         $this->messenger->emitEvent($userId, $conversation->id, 'conversation.deleted', [
             'conversation_id' => $conversation->id,
         ]);
+        $this->messenger->refreshParticipantMembershipCache($conversation, [(int) $userId]);
 
         return $ban->load(['user:id,first_name,last_name,username', 'bannedBy:id,first_name,last_name,username']);
     }
@@ -1610,6 +1651,8 @@ class GroupChannelService
         }
 
         $this->refreshMemberCount($conversation);
+        // Keep Redis fan-out / WS auth membership in sync with Postgres.
+        $this->messenger->refreshParticipantMembershipCache($conversation);
     }
 
     protected function hasMembershipRow(Conversation $conversation, User $user): bool

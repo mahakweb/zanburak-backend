@@ -4,7 +4,7 @@ namespace App\Http\Controllers\Api\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
-use App\Models\UserLogin;
+use App\Services\Auth\IssueLoginCredential;
 use Illuminate\Auth\Events\Login;
 use Laravel\Socialite\Facades\Socialite;
 use App\Models\Info;
@@ -161,29 +161,21 @@ class OAuthController extends Controller
         $state = json_decode(base64_decode($request->input('state')), true);
         $requestType = $state['type'] ?? 'web';
         $redirect = $state['redirect'] ?? '/';
-        $token = $user->createToken($request->userAgent());
-        // $user->tokens()->where('id', $token->accessToken->id)->update(['ip' => $request->ip()]);
-
-        $accessToken = $token->accessToken ?? $token->token;
-
-        $accessToken->ip = request()->ip();
-        $accessToken->login_type = $driver;
-
-        $accessToken->save();
-
-        UserLogin::create([
-            'user_id' => $user->id,
-            'device' => $request->header('User-Agent') ?? 'unknown',
-            'ip_address' => request()->ip(),
-            'token_id' => $token->accessToken->id,
-            'logged_in_at' => now(),
-            'login_type' => $driver,
-        ]);
+        if (! is_string($redirect) || ! str_starts_with($redirect, '/') || str_starts_with($redirect, '//')) {
+            $redirect = '/';
+        }
 
         if ($requestType == 'web') {
-            return redirect()->away(env("FRONT_APP_URL") . "/oauth/callback?token=" . $token->plainTextToken . "&redirect=" . $redirect);
+            $request->headers->set('X-Auth-Mode', 'session');
+            app(IssueLoginCredential::class)->issue($request, $user, $driver);
+
+            return redirect()->away(
+                rtrim(env('FRONT_APP_URL'), '/').'/oauth/callback?redirect='.urlencode($redirect)
+            );
         } else {
-            return response()->json(['token' => $token->plainTextToken], 200);
+            $credential = app(IssueLoginCredential::class)->issue($request, $user, $driver);
+
+            return response()->json(['token' => $credential['token']], 200);
         }
     }
 

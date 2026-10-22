@@ -540,24 +540,22 @@ class IndexController extends Controller
 
     protected function platformStatsData(): array
     {
-        return Cache::remember('index.platform_stats_v2', now()->addMinutes(15), function () {
-            $publishedCourses = Course::query()
-                ->where('publish', '1')
-                ->notArchived();
+        $publishedCourses = Course::query()
+            ->where('publish', '1')
+            ->notArchived();
 
-            return [
-                'students' => (int) DB::table('course_user')->distinct()->count('user_id'),
-                'courses' => (int) (clone $publishedCourses)->count(),
-                'fields' => (int) Tag::query()
-                    ->whereHas('courses', fn ($query) => $query->where('publish', '1'))
-                    ->count(),
-                'instructors' => (int) (clone $publishedCourses)
-                    ->whereNotNull('teacher_id')
-                    ->distinct()
-                    ->count('teacher_id'),
-                'paths' => (int) Path::query()->where('status', true)->count(),
-            ];
-        });
+        return [
+            'students' => (int) DB::table('course_user')->distinct()->count('user_id'),
+            'courses' => (int) (clone $publishedCourses)->count(),
+            'fields' => (int) Tag::query()
+                ->whereHas('courses', fn ($query) => $query->where('publish', '1'))
+                ->count(),
+            'instructors' => (int) (clone $publishedCourses)
+                ->whereNotNull('teacher_id')
+                ->distinct()
+                ->count('teacher_id'),
+            'paths' => (int) Path::query()->where('status', true)->count(),
+        ];
     }
 
     protected function listedCategories(?int $limit)

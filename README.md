@@ -62,3 +62,17 @@ If you discover a security vulnerability within Laravel, please send an e-mail t
 ## License
 
 The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+
+## API Authentication
+
+The Nuxt first-party website authenticates through Laravel Sanctum's session
+cookie. Configure `SANCTUM_STATEFUL_DOMAINS` with the website hosts (including
+local development hosts), configure `CORS_ALLOWED_ORIGINS` with the exact
+website origins, and set `SESSION_DOMAIN=.zanburak.ir`,
+`SESSION_SECURE_COOKIE=true`, and `SESSION_SAME_SITE=lax` in production.
+The API login request uses `X-Auth-Mode: session`; stateful requests also need
+the Sanctum CSRF cookie/header.
+
+Native applications must omit that header and continue receiving a revocable
+Sanctum personal access token for `Authorization: Bearer <token>`. Do not expose
+the website's session cookie to JavaScript or store it in localStorage.

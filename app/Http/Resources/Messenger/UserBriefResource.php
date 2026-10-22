@@ -8,10 +8,19 @@ use Illuminate\Http\Resources\Json\JsonResource;
 
 class UserBriefResource extends JsonResource
 {
+    protected ?User $forViewer = null;
+
+    public function forViewer(?User $viewer): static
+    {
+        $this->forViewer = $viewer;
+
+        return $this;
+    }
+
     public function toArray(Request $request): array
     {
         /** @var User|null $viewer */
-        $viewer = $request->user();
+        $viewer = $this->forViewer instanceof User ? $this->forViewer : $request->user();
 
         return [
             'id' => $this->id,

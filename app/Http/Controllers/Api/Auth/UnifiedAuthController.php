@@ -5,9 +5,9 @@ namespace App\Http\Controllers\Api\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\ActiveCode;
 use App\Models\User;
-use App\Models\UserLogin;
 use App\Models\Info;
 use App\Models\Invite;
+use App\Services\Auth\IssueLoginCredential;
 use App\Events\Mission\InvitationEvent;
 use App\Events\Score\User\UserRegistered;
 use App\Notifications\ActiveCodeNotification;
@@ -203,27 +203,15 @@ class UnifiedAuthController extends Controller
                 'deactivated_by' => null,
             ]);
 
-            $token = $user->createToken($request->userAgent());
-            $accessToken = $token->accessToken;
-            $accessToken->ip = request()->ip();
-            $accessToken->login_type = 'otp';
-            $accessToken->save();
-
-            UserLogin::create([
-                'user_id' => $user->id,
-                'device' => $request->header('User-Agent') ?? 'unknown',
-                'ip_address' => request()->ip(),
-                'token_id' => $token->accessToken->id,
-                'logged_in_at' => now(),
-                'login_type' => 'otp',
-            ]);
+            $credential = app(IssueLoginCredential::class)->issue($request, $user, 'otp');
 
             event(new Login(false, $user, false));
 
             return response()->json([
                 'verified' => true,
                 'exists' => true,
-                'token' => $token->plainTextToken,
+                'token' => $credential['token'],
+                'auth_mode' => $credential['token'] === null ? 'session' : 'bearer',
                 'user' => [
                     'first_name' => $user->first_name,
                     'last_name' => $user->last_name,
@@ -304,25 +292,13 @@ class UnifiedAuthController extends Controller
             'deactivated_by' => null,
         ]);
 
-        $token = $user->createToken($request->userAgent());
-        $accessToken = $token->accessToken;
-        $accessToken->ip = request()->ip();
-        $accessToken->login_type = 'password';
-        $accessToken->save();
-
-        UserLogin::create([
-            'user_id' => $user->id,
-            'device' => $request->header('User-Agent') ?? 'unknown',
-            'ip_address' => $request->ip(),
-            'token_id' => $token->accessToken->id,
-            'logged_in_at' => now(),
-            'login_type' => 'password',
-        ]);
+        $credential = app(IssueLoginCredential::class)->issue($request, $user, 'password');
 
         event(new Login(false, $user, false));
 
         return response()->json([
-            'token' => $token->plainTextToken,
+            'token' => $credential['token'],
+            'auth_mode' => $credential['token'] === null ? 'session' : 'bearer',
             'user' => [
                 'first_name' => $user->first_name,
                 'last_name' => $user->last_name,
@@ -423,21 +399,7 @@ class UnifiedAuthController extends Controller
             $user->notify(new ActiveCodeNotification($code, $user->mobile));
         }
 
-        // Create token and login
-        $token = $user->createToken($request->userAgent());
-        $accessToken = $token->accessToken;
-        $accessToken->ip = request()->ip();
-        $accessToken->login_type = 'register';
-        $accessToken->save();
-
-        UserLogin::create([
-            'user_id' => $user->id,
-            'device' => $request->header('User-Agent') ?? 'unknown',
-            'ip_address' => request()->ip(),
-            'token_id' => $token->accessToken->id,
-            'logged_in_at' => now(),
-            'login_type' => 'register',
-        ]);
+        $credential = app(IssueLoginCredential::class)->issue($request, $user, 'register');
 
         event(new Registered($user));
         event(new Login(false, $user, false));
@@ -451,7 +413,8 @@ class UnifiedAuthController extends Controller
         }
 
         return response()->json([
-            'token' => $token->plainTextToken,
+            'token' => $credential['token'],
+            'auth_mode' => $credential['token'] === null ? 'session' : 'bearer',
             'user' => [
                 'first_name' => $user->first_name,
                 'last_name' => $user->last_name,
@@ -824,6 +787,4 @@ class UnifiedAuthController extends Controller
         return $check ? $username.'_'.time() : $username;
     }
 }
-
-
 

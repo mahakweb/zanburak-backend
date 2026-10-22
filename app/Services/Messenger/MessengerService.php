@@ -4,6 +4,7 @@ namespace App\Services\Messenger;
 
 use App\Events\Messenger\MessengerBroadcast;
 use App\Http\Resources\Messenger\MessageResource;
+use App\Http\Resources\Messenger\UserBriefResource;
 use App\Jobs\DeleteMessengerMedia;
 use App\Models\Contact;
 use App\Models\ContactInvite;
@@ -24,6 +25,7 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Carbon;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
@@ -162,11 +164,28 @@ class MessengerService
 
         foreach ($paginator->getCollection() as $conversation) {
             // Warm Redis membership for WS auth + DB-free sends.
+            // Match hasParticipant: skip soft-deleted, inactive, and banned pivots.
             if ($conversation->relationLoaded('users')) {
-                $this->outbox->cacheParticipantIds(
-                    (int) $conversation->id,
-                    $conversation->users->pluck('id')->map(fn ($id) => (int) $id)->all()
-                );
+                $activeIds = $conversation->users
+                    ->filter(function ($u) {
+                        $pivot = $u->pivot;
+                        if (! empty($pivot?->deleted_at)) {
+                            return false;
+                        }
+                        if ($pivot?->is_active === false || $pivot?->is_active === 0 || $pivot?->is_active === '0') {
+                            return false;
+                        }
+                        if ($pivot?->is_banned === true || $pivot?->is_banned === 1 || $pivot?->is_banned === '1') {
+                            return false;
+                        }
+
+                        return true;
+                    })
+                    ->pluck('id')
+                    ->map(fn ($id) => (int) $id)
+                    ->values()
+                    ->all();
+                $this->outbox->cacheParticipantIds((int) $conversation->id, $activeIds);
             }
 
             $latest = $latestByConversation->get($conversation->id);
@@ -962,7 +981,7 @@ class MessengerService
             throw new \InvalidArgumentException('Replies are disabled in channels');
         }
 
-        // Idempotent send via client_id (Redis first; DB only on cold/durable path)
+        // Idempotent send via client_id (Redis → Postgres fallback always)
         if ($clientId) {
             if ($this->outbox->isActive()) {
                 $hotId = $this->outbox->findMessageIdByClient($conversation->id, $user->id, $clientId);
@@ -972,18 +991,25 @@ class MessengerService
                         return $this->hydrateMessageRow($user, $hot);
                     }
                 }
-                // Hot path: skip Postgres client_id lookup — Redis is source of
-                // truth for in-flight sends; durable flush will enforce uniqueness.
-            } else {
-                $existing = Message::where('conversation_id', $conversation->id)
-                    ->where('user_id', $user->id)
-                    ->where('client_id', $clientId)
-                    ->first();
+            }
 
-                if ($existing) {
-                    return $this->visibleMessageOrFail($user, $existing->id)
-                        ->load($this->messageRelations($user));
+            $existing = Message::where('conversation_id', $conversation->id)
+                ->where('user_id', $user->id)
+                ->where('client_id', $clientId)
+                ->first();
+
+            if ($existing) {
+                if ($this->outbox->isActive()) {
+                    $this->outbox->rememberClientId(
+                        $conversation->id,
+                        $user->id,
+                        (string) $clientId,
+                        (int) $existing->id
+                    );
                 }
+
+                return $this->visibleMessageOrFail($user, $existing->id)
+                    ->load($this->messageRelations($user));
             }
         }
 
@@ -1619,6 +1645,29 @@ class MessengerService
     {
         $now = now();
         $id = $this->outbox->allocateMessageId();
+        $clientId = (string) ($attributes['client_id'] ?? '');
+
+        // Atomic claim prevents concurrent retries from allocating two live ids.
+        if ($clientId !== '' && ! $this->outbox->claimClientId($conversation->id, $user->id, $clientId, $id)) {
+            $winnerId = $this->outbox->findMessageIdByClient($conversation->id, $user->id, $clientId);
+            if ($winnerId) {
+                $hot = $this->outbox->getHotMessage($winnerId);
+                if ($hot) {
+                    return $this->hydrateMessageRow($user, $hot);
+                }
+            }
+            $existing = Message::where('conversation_id', $conversation->id)
+                ->where('user_id', $user->id)
+                ->where('client_id', $clientId)
+                ->first();
+            if ($existing) {
+                return $this->visibleMessageOrFail($user, $existing->id)
+                    ->load($this->messageRelations($user));
+            }
+            // Winner mapping vanished — take ownership with this allocated id.
+            $this->outbox->rememberClientId($conversation->id, $user->id, $clientId, $id);
+        }
+
         // Prefer the click-order stamp already chosen in sendMessage.
         $stamp = $attributes['created_at'] ?? $now->format('Y-m-d H:i:s.u');
         $row = array_merge($attributes, [
@@ -1645,12 +1694,14 @@ class MessengerService
             'skip_restore_user_ids' => $withheldUserIds,
         ]);
         $this->outbox->cacheHotMessage($row);
-        $this->outbox->rememberClientId(
-            $conversation->id,
-            $user->id,
-            (string) $attributes['client_id'],
-            $id
-        );
+        if ($clientId !== '') {
+            $this->outbox->rememberClientId(
+                $conversation->id,
+                $user->id,
+                $clientId,
+                $id
+            );
+        }
 
         // Live fan-out + durable event enqueue (broadcast uses ephemeral id=0).
         $this->notifyMessageToAllParticipants($conversation, $message, 'message.new', $withheldUserIds);
@@ -1690,11 +1741,16 @@ class MessengerService
                 'last_message_at' => $message->created_at ?? $now,
             ]);
 
-            // Restore the chat for participants who should actually see this send.
-            // A withheld (blocked) peer keeps their own deleted_at.
+            // Restore the chat for participants who hid it (delete-for-me).
+            // Never revive kicked/left/banned rows (is_active=false) — system
+            // messages after leave/kick used to clear deleted_at and keep them
+            // in Redis fan-out forever.
             $restore = DB::table('conversation_user')
                 ->where('conversation_id', $conversation->id)
-                ->whereNotNull('deleted_at');
+                ->whereNotNull('deleted_at')
+                ->where(function ($q) {
+                    $q->where('is_active', true)->orWhereNull('is_active');
+                });
             if ($withheldUserIds !== []) {
                 $restore->whereNotIn('user_id', $withheldUserIds);
             }
@@ -2343,6 +2399,29 @@ class MessengerService
     public function markRead(User $user, Conversation $conversation): int
     {
         $this->assertParticipant($user, $conversation);
+
+        $hasUnread = Message::query()
+            ->visibleTo($user)
+            ->where('conversation_id', $conversation->id)
+            ->where('user_id', '!=', $user->id)
+            ->whereNull('read_at')
+            ->exists();
+
+        if (! $hasUnread && $this->outbox->isActive()) {
+            foreach ($this->hotMessagesVisibleTo($user, (int) $conversation->id) as $row) {
+                if ((int) ($row['user_id'] ?? 0) === (int) $user->id) {
+                    continue;
+                }
+                if (empty($row['read_at'])) {
+                    $hasUnread = true;
+                    break;
+                }
+            }
+        }
+
+        if (! $hasUnread) {
+            return 0;
+        }
 
         // Always stamp pivot immediately (cheap). Unread APIs key off last_read_at
         // so badges clear before the write-behind message.read_at flush finishes.
@@ -3394,13 +3473,51 @@ class MessengerService
      */
     public function warmParticipantCache(Conversation $conversation): array
     {
-        $ids = $conversation->users()
+        // Mirror Conversation::hasParticipant — active, not banned, not soft-deleted.
+        $query = $conversation->users()
             ->whereNull('conversation_user.deleted_at')
+            ->where(function ($q) {
+                $q->where('conversation_user.is_active', true)
+                    ->orWhereNull('conversation_user.is_active');
+            })
+            ->where(function ($q) {
+                $q->where('conversation_user.is_banned', false)
+                    ->orWhereNull('conversation_user.is_banned');
+            });
+
+        $ids = $query
             ->pluck('users.id')
             ->map(fn ($id) => (int) $id)
             ->all();
 
         $this->outbox->cacheParticipantIds((int) $conversation->id, $ids);
+
+        return $ids;
+    }
+
+    /**
+     * Drop stale Redis membership + short-lived WS auth allows, then re-warm
+     * from active pivots. Required after add/kick/leave/join so message fan-out
+     * and conversation-channel auth match Postgres.
+     *
+     * @param  int[]  $alsoForgetUserIds  Extra user ids (e.g. just-kicked) whose
+     *                                    channel-auth allow keys must be cleared.
+     * @return int[]
+     */
+    public function refreshParticipantMembershipCache(Conversation $conversation, array $alsoForgetUserIds = []): array
+    {
+        $cid = (int) $conversation->id;
+        $previous = $this->outbox->getCachedParticipantIds($cid) ?? [];
+        $this->outbox->forgetParticipantCache($cid);
+        $ids = $this->warmParticipantCache($conversation);
+
+        $forgetUsers = array_values(array_unique(array_filter(array_map(
+            'intval',
+            array_merge($previous, $ids, $alsoForgetUserIds)
+        ))));
+        foreach ($forgetUsers as $uid) {
+            Cache::forget("messenger:channel_auth:v2:{$cid}:{$uid}");
+        }
 
         return $ids;
     }
@@ -3524,23 +3641,20 @@ class MessengerService
 
         $canSharePayload = (bool) $message->is_encrypted && empty($message->reply_to_id);
 
-        // Hot-path / shared ciphertext: serialize once, fan-out by cached ids
-        // — zero per-recipient DB work on the live path.
-        if ($canSharePayload || ! $message->exists) {
+        $recipients = User::query()
+            ->whereIn('id', $recipientIds)
+            ->get()
+            ->keyBy('id');
+
+        // Identical E2E ciphertext (no reply): serialize the envelope once, then
+        // stamp per-viewer user briefs so privacy / reaction "me" are not the sender's.
+        if ($canSharePayload) {
             $shared = null;
             if (! $message->exists) {
-                if ($canSharePayload) {
-                    $shared = (new MessageResource($message))->resolve();
-                } else {
-                    $author = ($message->relationLoaded('user') && $message->user)
-                        ? $message->user
-                        : User::query()->find($message->user_id);
-                    if ($author) {
-                        $shared = $this->serializeMessageForViewer($message, $author);
-                    }
-                }
+                $shared = (new MessageResource($message))->resolve();
             } else {
-                $author = User::query()->find($message->user_id);
+                $author = $recipients->get((int) $message->user_id)
+                    ?? User::query()->find($message->user_id);
                 if ($author) {
                     $loaded = Message::query()
                         ->whereKey($message->id)
@@ -3553,9 +3667,22 @@ class MessengerService
             }
 
             if (is_array($shared)) {
+                $authorModel = ($message->relationLoaded('user') && $message->user)
+                    ? $message->user
+                    : ($recipients->get((int) $message->user_id) ?? User::query()->find($message->user_id));
+                $fwdModel = $message->relationLoaded('forwardedFromUser') ? $message->forwardedFromUser : null;
+
                 foreach ($recipientIds as $recipientId) {
+                    $payload = $shared;
+                    $viewer = $recipients->get((int) $recipientId);
+                    if ($authorModel && $viewer) {
+                        $payload['user'] = (new UserBriefResource($authorModel))->forViewer($viewer)->resolve();
+                    }
+                    if ($fwdModel && $viewer && array_key_exists('forwarded_from', $payload)) {
+                        $payload['forwarded_from'] = (new UserBriefResource($fwdModel))->forViewer($viewer)->resolve();
+                    }
                     $this->emitEvent((int) $recipientId, $conversation->id, $type, [
-                        'message' => $shared,
+                        'message' => $payload,
                     ]);
                 }
 
@@ -3563,9 +3690,29 @@ class MessengerService
             }
         }
 
-        // Durable plaintext with per-viewer reply visibility — rare vs E2E hot path.
-        $recipients = $conversation->users()->whereIn('users.id', $recipientIds)->get();
-        foreach ($recipients as $recipient) {
+        // Hot-path plaintext/replies are not yet in Postgres — never serialize
+        // reply visibility against the author and fan that out to everyone.
+        if (! $message->exists) {
+            foreach ($recipientIds as $recipientId) {
+                $viewer = $recipients->get((int) $recipientId);
+                if (! $viewer) {
+                    continue;
+                }
+                $this->emitEvent((int) $recipientId, $conversation->id, $type, [
+                    'message' => $this->serializeMessageForViewer($message, $viewer),
+                ]);
+            }
+
+            return;
+        }
+
+        // Durable plaintext / replies: per-viewer visibleTo + reply hydration.
+        foreach ($recipientIds as $recipientId) {
+            $recipient = $recipients->get((int) $recipientId);
+            if (! $recipient) {
+                continue;
+            }
+
             $visibleMessage = Message::query()
                 ->visibleTo($recipient)
                 ->whereKey($message->id)
@@ -3577,7 +3724,7 @@ class MessengerService
             }
 
             $this->emitEvent($recipient->id, $conversation->id, $type, [
-                'message' => (new MessageResource($visibleMessage))->resolve(),
+                'message' => (new MessageResource($visibleMessage))->forViewer($recipient)->resolve(),
             ]);
         }
     }
@@ -3673,18 +3820,27 @@ class MessengerService
         // Clone relations with viewer-scoped reply visibility.
         $clone = clone $message;
         if ($message->reply_to_id) {
-            $reply = Message::query()
-                ->visibleTo($viewer)
-                ->whereKey($message->reply_to_id)
-                ->with([
-                    'user:id,first_name,last_name,username,profile_pic,last_seen',
-                    'user.messengerSettings',
-                ])
-                ->first();
+            $reply = null;
+            if ($this->outbox->isActive()) {
+                $hotReply = $this->outbox->getHotMessage((int) $message->reply_to_id);
+                if ($hotReply && (int) ($hotReply['conversation_id'] ?? 0) === (int) $message->conversation_id) {
+                    $reply = $this->hydrateMessageRow($viewer, $hotReply, false);
+                }
+            }
+            if (! $reply) {
+                $reply = Message::query()
+                    ->visibleTo($viewer)
+                    ->whereKey($message->reply_to_id)
+                    ->with([
+                        'user:id,first_name,last_name,username,profile_pic,last_seen',
+                        'user.messengerSettings',
+                    ])
+                    ->first();
+            }
             $clone->setRelation('replyTo', $reply);
         }
 
-        return (new MessageResource($clone))->resolve();
+        return (new MessageResource($clone))->forViewer($viewer)->resolve();
     }
 
     protected function maybeFlushOutboxAfterResponse(): void
@@ -4007,22 +4163,27 @@ class MessengerService
     // -------------------------------------------------------------------------
 
     /**
-     * Find a user by exact email, mobile, or username.
+     * Find a user by email, mobile, or username.
+     * Mobile matches 0 / 98 / +98 / 0098 / bare national, and other country codes.
      */
     public function findUserByIdentifier(string $identifier): ?User
     {
-        $identifier = trim($identifier);
+        $identifier = trim($this->toAsciiDigits($identifier));
         if ($identifier === '') {
             return null;
         }
 
+        $username = ltrim($identifier, '@');
+        $email = strtolower($identifier);
         $mobileVariants = $this->mobileLookupVariants($identifier);
 
         return User::query()
             ->where('active', true)
-            ->where(function ($q) use ($identifier, $mobileVariants) {
+            ->where(function ($q) use ($identifier, $username, $email, $mobileVariants) {
                 $q->where('email', $identifier)
-                    ->orWhere('username', ltrim($identifier, '@'));
+                    ->orWhereRaw('LOWER(email) = ?', [$email])
+                    ->orWhere('username', $username)
+                    ->orWhereRaw('LOWER(username) = ?', [strtolower($username)]);
                 if ($mobileVariants !== []) {
                     $q->orWhereIn('mobile', $mobileVariants);
                 }
@@ -4033,7 +4194,7 @@ class MessengerService
 
     public function detectIdentifierChannel(string $identifier): ?string
     {
-        $identifier = trim($identifier);
+        $identifier = trim($this->toAsciiDigits($identifier));
         if (filter_var($identifier, FILTER_VALIDATE_EMAIL)) {
             return 'email';
         }
@@ -4045,9 +4206,8 @@ class MessengerService
     }
 
     /**
-     * Normalize Iranian mobile inputs to canonical +98XXXXXXXXXX (same as auth).
-     * Accepts +98 / 98 / 0098 / 0 / bare 9xxxxxxxxx and Persian/Arabic digits.
-     * Ignores spaces, dashes, parentheses and other formatting characters.
+     * Canonical E.164 when possible. Iran → +98XXXXXXXXXX; other countries keep +CC…
+     * Accepts +98 / 98 / 0098 / 0 / bare 9xxxxxxxxx, +1 / 001 / any CC, Persian digits.
      */
     public function normalizeMobile(string $value): ?string
     {
@@ -4057,6 +4217,77 @@ class MessengerService
             return null;
         }
 
+        $iran = $this->normalizeIranMobileDigits($digits);
+        if ($iran !== null) {
+            return $iran;
+        }
+
+        if (str_starts_with($digits, '00')) {
+            $digits = substr($digits, 2);
+        }
+
+        if (strlen($digits) < 8 || strlen($digits) > 15) {
+            return null;
+        }
+
+        // Explicit international prefix, or a plausible country-code number.
+        if (str_starts_with(ltrim($raw), '+') || str_starts_with($raw, '00') || ($digits[0] !== '0')) {
+            return '+'.$digits;
+        }
+
+        return null;
+    }
+
+    /** All common DB / input variants for a mobile number (Iran + international). */
+    public function mobileLookupVariants(string $value): array
+    {
+        $ascii = $this->toAsciiDigits(trim($value));
+        $digits = preg_replace('/\D+/', '', $ascii) ?: '';
+        $out = [];
+        $push = static function (array &$bag, ?string $v): void {
+            $v = trim((string) $v);
+            if ($v !== '') {
+                $bag[] = $v;
+            }
+        };
+
+        $push($out, $ascii);
+        $push($out, $digits);
+        if (str_starts_with(ltrim($ascii), '+') && $digits !== '') {
+            $push($out, '+'.$digits);
+        }
+
+        $iran = $this->normalizeIranMobileDigits($digits);
+        if ($iran !== null) {
+            $national = substr($iran, 3);
+            foreach ([$iran, '0'.$national, '98'.$national, '0098'.$national, $national] as $v) {
+                $push($out, $v);
+            }
+        }
+
+        if (strlen($digits) >= 8 && strlen($digits) <= 15) {
+            $intl = str_starts_with($digits, '00') ? substr($digits, 2) : $digits;
+            if ($intl !== '') {
+                foreach (['+'.$intl, $intl, '00'.$intl, '0'.$intl] as $v) {
+                    $push($out, $v);
+                }
+            }
+        }
+
+        $canonical = $this->normalizeMobile($value);
+        if ($canonical) {
+            $push($out, $canonical);
+        }
+
+        return array_values(array_unique($out));
+    }
+
+    /** Iran national 9XXXXXXXXX → +98XXXXXXXXXX, or null. */
+    protected function normalizeIranMobileDigits(string $digits): ?string
+    {
+        if ($digits === '') {
+            return null;
+        }
         if (str_starts_with($digits, '0098')) {
             $digits = substr($digits, 4);
         } elseif (str_starts_with($digits, '98') && strlen($digits) >= 12) {
@@ -4070,24 +4301,6 @@ class MessengerService
         }
 
         return '+98'.$digits;
-    }
-
-    /** All common DB / input variants for an Iranian mobile (for OR lookups). */
-    public function mobileLookupVariants(string $value): array
-    {
-        $e164 = $this->normalizeMobile($value);
-        if (! $e164) {
-            return [];
-        }
-        $national = substr($e164, 3); // 9XXXXXXXXX
-
-        return array_values(array_unique([
-            $e164,            // +989123456789
-            '0'.$national,    // 09123456789
-            '98'.$national,   // 989123456789
-            '0098'.$national, // 00989123456789
-            $national,        // 9123456789
-        ]));
     }
 
     /**

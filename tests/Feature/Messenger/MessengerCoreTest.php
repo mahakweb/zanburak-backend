@@ -50,6 +50,11 @@ class MessengerCoreTest extends TestCase
 
     public function test_hidden_reply_is_not_found_and_cannot_leak_into_a_new_message(): void
     {
+        config([
+            'messenger.hot_path' => false,
+            'messenger.e2e.enabled' => false,
+        ]);
+
         [$user, $other, $conversation] = $this->conversation();
         $hidden = $this->message($conversation, $other, 'secret');
         $hidden->deletedForUsers()->attach($user->id);
@@ -285,6 +290,38 @@ class MessengerCoreTest extends TestCase
         $this->assertSame(0, $trashedMedia->liveReferenceCount());
     }
 
+    public function test_duplicate_client_id_is_idempotent_on_cold_path(): void
+    {
+        config([
+            'messenger.hot_path' => false,
+            'messenger.e2e.enabled' => false,
+        ]);
+
+        [$sender, , $conversation] = $this->conversation();
+
+        $payload = [
+            'body' => 'idempotent hello',
+            'client_id' => 'c-idem-cold-1',
+        ];
+
+        $firstResponse = $this->actingAs($sender)
+            ->postJson("/api/messenger/conversations/{$conversation->id}/messages", $payload)
+            ->assertSuccessful();
+
+        $secondResponse = $this->actingAs($sender)
+            ->postJson("/api/messenger/conversations/{$conversation->id}/messages", $payload)
+            ->assertSuccessful();
+
+        $firstId = data_get($firstResponse->json(), 'data.id')
+            ?? data_get($firstResponse->json(), 'id');
+        $secondId = data_get($secondResponse->json(), 'data.id')
+            ?? data_get($secondResponse->json(), 'id');
+
+        $this->assertNotNull($firstId);
+        $this->assertSame($firstId, $secondId);
+        $this->assertSame(1, Message::query()->where('client_id', 'c-idem-cold-1')->count());
+    }
+
     public function test_blocked_send_is_stored_for_the_sender_and_never_replayed_after_unblock(): void
     {
         config([
@@ -363,6 +400,69 @@ class MessengerCoreTest extends TestCase
         $this->assertNotNull($message);
         $this->assertTrue(Message::query()->visibleTo($sender)->whereKey($message->id)->exists());
         $this->assertFalse(Message::query()->visibleTo($peer)->whereKey($message->id)->exists());
+    }
+
+    public function test_realtime_payload_hides_reply_the_recipient_deleted_for_themselves(): void
+    {
+        config([
+            'messenger.hot_path' => false,
+            'messenger.e2e.enabled' => false,
+        ]);
+
+        [$author, $peer, $conversation] = $this->conversation();
+        $quoted = $this->message($conversation, $author, 'quoted secret');
+        $quoted->deletedForUsers()->attach($peer->id);
+
+        $this->actingAs($author)
+            ->postJson("/api/messenger/conversations/{$conversation->id}/messages", [
+                'body' => 'look at this',
+                'reply_to_id' => $quoted->id,
+                'client_id' => 'c-reply-hidden-peer',
+            ])
+            ->assertCreated();
+
+        Event::assertDispatched(MessengerBroadcast::class, function (MessengerBroadcast $event) use ($peer) {
+            if ((int) $event->userId !== (int) $peer->id || $event->eventType !== 'message.new') {
+                return false;
+            }
+            $reply = $event->payload['message']['reply_to'] ?? null;
+
+            return $reply === null || ! empty($reply['deleted']) || ($reply['body'] ?? null) === null;
+        });
+
+        Event::assertDispatched(MessengerBroadcast::class, function (MessengerBroadcast $event) use ($author) {
+            if ((int) $event->userId !== (int) $author->id || $event->eventType !== 'message.new') {
+                return false;
+            }
+            $reply = $event->payload['message']['reply_to'] ?? null;
+
+            return is_array($reply) && ($reply['body'] ?? null) === 'quoted secret';
+        });
+    }
+
+    public function test_find_user_by_identifier_accepts_mobile_email_and_username_variants(): void
+    {
+        $target = User::factory()->create([
+            'email' => 'Ali.Reza@Example.com',
+            'username' => 'AliReza',
+            'mobile' => '+989121234567',
+        ]);
+        $intl = User::factory()->create([
+            'email' => 'intl.user@example.com',
+            'username' => 'intluser',
+            'mobile' => '+12025550123',
+        ]);
+
+        $svc = app(MessengerService::class);
+
+        foreach (['09121234567', '9121234567', '989121234567', '+989121234567', '00989121234567'] as $id) {
+            $this->assertSame($target->id, $svc->findUserByIdentifier($id)?->id, $id);
+        }
+        $this->assertSame($target->id, $svc->findUserByIdentifier('ali.reza@example.com')?->id);
+        $this->assertSame($target->id, $svc->findUserByIdentifier('@AliReza')?->id);
+        $this->assertSame($intl->id, $svc->findUserByIdentifier('+1 202 555 0123')?->id);
+        $this->assertSame($intl->id, $svc->findUserByIdentifier('0012025550123')?->id);
+        $this->assertSame($intl->id, $svc->findUserByIdentifier('12025550123')?->id);
     }
 
     public function test_profile_update_is_broadcast_to_conversation_peers(): void

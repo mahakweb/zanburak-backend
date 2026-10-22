@@ -123,6 +123,46 @@ class MessengerOutbox
         }
     }
 
+    /**
+     * Atomically claim a client_id → message id mapping (SET NX).
+     * Returns true when this caller owns the id; false when another send won.
+     */
+    public function claimClientId(int $conversationId, int $userId, string $clientId, int $messageId): bool
+    {
+        if (! $this->isActive()) {
+            return true;
+        }
+
+        try {
+            $ttl = (int) config('messenger.outbox_ttl', 86400);
+            $key = $this->clientKey($conversationId, $userId, $clientId);
+            $conn = $this->redis();
+            // Prefer atomic SET NX EX; fall back to SETNX+EXPIRE for older clients.
+            try {
+                $ok = $conn->set($key, (string) $messageId, 'EX', $ttl, 'NX');
+                if ($ok === true || $ok === 'OK' || $ok === 1) {
+                    return true;
+                }
+                if ($ok === false || $ok === null) {
+                    return false;
+                }
+            } catch (\Throwable $ignored) {
+                // fall through to setnx
+            }
+            $claimed = (bool) $conn->setnx($key, (string) $messageId);
+            if ($claimed) {
+                $conn->expire($key, $ttl);
+            }
+
+            return $claimed;
+        } catch (\Throwable $e) {
+            Log::debug('Messenger client_id claim failed: '.$e->getMessage());
+
+            // Fail open so a Redis blip does not drop sends; DB unique still applies.
+            return true;
+        }
+    }
+
     public function findMessageIdByClient(int $conversationId, int $userId, string $clientId): ?int
     {
         if (! $this->isActive()) {
@@ -131,8 +171,11 @@ class MessengerOutbox
 
         try {
             $val = $this->redis()->get($this->clientKey($conversationId, $userId, $clientId));
+            if ($val === null || $val === '' || $val === '0') {
+                return null;
+            }
 
-            return $val !== null ? (int) $val : null;
+            return (int) $val;
         } catch (\Throwable $e) {
             return null;
         }
@@ -609,6 +652,31 @@ class MessengerOutbox
         $conversationId = (int) $payload['conversation_id'];
         $createdAt = $payload['created_at'];
 
+        // insertOrIgnore may no-op on unique conflict. Never drop the hot row
+        // unless this message id (or an idempotent client_id twin) is durable.
+        if ($messageId > 0 && ! DB::table('messages')->where('id', $messageId)->exists()) {
+            $clientId = $payload['client_id'] ?? null;
+            $twinId = null;
+            if (is_string($clientId) && $clientId !== '') {
+                $twinId = DB::table('messages')
+                    ->where('conversation_id', $conversationId)
+                    ->where('user_id', (int) $payload['user_id'])
+                    ->where('client_id', $clientId)
+                    ->value('id');
+            }
+            if ($twinId) {
+                // Another durable id won the client_id race — drop this phantom.
+                $this->forgetHotMessage($conversationId, $messageId);
+
+                return;
+            }
+
+            // Not durable yet — keep hot cache and re-queue via flush failure.
+            throw new \RuntimeException(
+                "Messenger outbox message.create not persisted for id {$messageId}"
+            );
+        }
+
         $current = DB::table('conversations')->where('id', $conversationId)->value('last_message_at');
         if ($current === null || $createdAt >= $current) {
             DB::table('conversations')->where('id', $conversationId)->update([
@@ -624,9 +692,14 @@ class MessengerOutbox
         ))));
 
         if (! empty($item['restore_deleted'])) {
+            // Same rule as durable send: only reopen delete-for-me hides,
+            // never reattach kicked / left / banned members.
             $restore = DB::table('conversation_user')
                 ->where('conversation_id', $conversationId)
-                ->whereNotNull('deleted_at');
+                ->whereNotNull('deleted_at')
+                ->where(function ($q) {
+                    $q->where('is_active', true)->orWhereNull('is_active');
+                });
             if ($withheld !== []) {
                 $restore->whereNotIn('user_id', $withheld);
             }

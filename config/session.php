@@ -155,7 +155,10 @@ return [
     |
     */
 
-    'domain' => env('SESSION_DOMAIN'),
+    'domain' => env(
+        'SESSION_DOMAIN',
+        env('APP_ENV') === 'production' ? '.zanburak.ir' : null
+    ),
 
     /*
     |--------------------------------------------------------------------------
@@ -168,7 +171,7 @@ return [
     |
     */
 
-    'secure' => env('SESSION_SECURE_COOKIE'),
+    'secure' => env('SESSION_SECURE_COOKIE', env('APP_ENV') === 'production'),
 
     /*
     |--------------------------------------------------------------------------
@@ -196,7 +199,6 @@ return [
     |
     */
 
-//    'same_site' => 'lax',
-    'same_site' => null,
+    'same_site' => env('SESSION_SAME_SITE', 'lax'),
 
 ];

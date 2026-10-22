@@ -3,6 +3,7 @@
 namespace Tests\Feature\Messenger;
 
 use App\Models\Conversation;
+use App\Models\Message;
 use App\Models\MessengerCryptoDevice;
 use App\Models\MessengerOneTimePrekey;
 use App\Models\MessengerUserIdentity;
@@ -298,5 +299,49 @@ class MessengerE2eCryptoTest extends TestCase
         $peer = $crypto->getUserIdentity($bob, (int) $alice->id);
         $this->assertArrayNotHasKey('seamless_unlock', $peer ?? []);
         $this->assertArrayNotHasKey('encrypted_backup', $peer ?? []);
+    }
+
+    public function test_message_history_returns_ciphertext_and_e2e_envelope(): void
+    {
+        $alice = User::factory()->create();
+        $conversation = Conversation::query()->create([
+            'type' => Conversation::TYPE_PRIVATE,
+            'is_encrypted' => true,
+            'e2e_key_version' => 1,
+        ]);
+        $conversation->users()->attach([
+            $alice->id => ['role' => 'member'],
+        ]);
+
+        $cipher = 'ZmFrZUNpcGhlcnRleHRGb3JIaXN0b3J5UmVmcmVzaA==';
+        $envelope = [
+            'v' => 1,
+            'alg' => 'A256GCM',
+            'iv' => 'dGVzdGl2MTIzNDU2',
+            'kid' => 1,
+            'aad' => 1,
+        ];
+        $message = Message::query()->create([
+            'conversation_id' => $conversation->id,
+            'user_id' => $alice->id,
+            'body' => $cipher,
+            'type' => 'text',
+            'is_encrypted' => true,
+            'sender_device_id' => 'web-test-1',
+            'e2e' => $envelope,
+        ]);
+
+        $res = $this->actingAs($alice)
+            ->getJson("/api/messenger/conversations/{$conversation->id}/messages");
+
+        $res->assertOk();
+        $row = collect($res->json('data') ?? [])->firstWhere('id', $message->id);
+        $this->assertNotNull($row);
+        $this->assertTrue((bool) $row['is_encrypted']);
+        $this->assertSame($cipher, $row['body']);
+        $this->assertSame($envelope['iv'], $row['e2e']['iv'] ?? null);
+        $this->assertSame(1, (int) ($row['e2e']['kid'] ?? 0));
+        $this->assertSame('A256GCM', $row['e2e']['alg'] ?? null);
+        $this->assertSame($conversation->id, $row['conversation_id']);
     }
 }

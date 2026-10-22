@@ -5,6 +5,8 @@ namespace Tests\Unit\Messenger;
 use App\Http\Controllers\Api\Messenger\MessengerController;
 use App\Models\MessengerEvent;
 use App\Services\Messenger\MessengerService;
+use App\Services\Messenger\MessengerSystemConfig;
+use App\Services\Messenger\PrivacyService;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
 use Mockery;
@@ -35,7 +37,11 @@ class MessengerSyncPaginationTest extends TestCase
         $request = Request::create('/api/messenger/sync', 'GET', ['since' => '100']);
         $request->setUserResolver(fn () => $user);
 
-        $response = (new MessengerController($service))->sync($request);
+        $response = (new MessengerController(
+            $service,
+            Mockery::mock(MessengerSystemConfig::class),
+            Mockery::mock(PrivacyService::class)
+        ))->sync($request);
         $data = $response->getData(true);
 
         $this->assertCount(50, $data['events']);
@@ -59,7 +65,11 @@ class MessengerSyncPaginationTest extends TestCase
         $request = Request::create('/api/messenger/sync', 'GET', ['since' => '500']);
         $request->setUserResolver(fn () => $user);
 
-        $data = (new MessengerController($service))->sync($request)->getData(true);
+        $data = (new MessengerController(
+            $service,
+            Mockery::mock(MessengerSystemConfig::class),
+            Mockery::mock(PrivacyService::class)
+        ))->sync($request)->getData(true);
 
         $this->assertSame([], $data['events']);
         $this->assertSame('500', $data['cursor']);

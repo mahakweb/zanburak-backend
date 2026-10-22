@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\ActiveCode;
 use App\Models\Event;
 use App\Models\NotificationChannelSetting;
+use App\Models\User;
 use App\Services\NotificationChannelGate;
 use App\Models\EventGroup;
 use App\Models\NotificationPreference;
@@ -23,6 +24,8 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Laravel\Sanctum\PersonalAccessToken;
+use Laravel\Sanctum\TransientToken;
 use Ip2location\IP2LocationLaravel\Facade\IP2LocationLaravel;
 use Morilog\Jalali\Jalalian;
 use App\Rules\JalalianBirthDateParts;
@@ -33,26 +36,53 @@ class ProfileController extends Controller
 {
     public function accessTokens(Request $request)
     {
-        $user = auth('api')->user();
+        $user = $request->user();
         $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'login_type', 'created_at', 'updated_at')->get();
-        $current_token = $user->currentAccessToken()->only('id', 'name', 'last_used_at', 'ip', 'login_type', 'created_at', 'updated_at');
-        $current_token['ipInfo'] = collect(IP2LocationLaravel::get($current_token['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName']);
+        $authenticatedToken = $user->currentAccessToken();
+
+        if ($authenticatedToken instanceof PersonalAccessToken) {
+            $current_token = $authenticatedToken->only('id', 'name', 'last_used_at', 'ip', 'login_type', 'created_at', 'updated_at');
+        } else {
+            $currentLogin = UserLogin::where('user_id', $user->id)
+                ->whereNull('token_id')
+                ->whereNull('logged_out_at')
+                ->latest('logged_in_at')
+                ->first();
+
+            $current_token = [
+                'id' => null,
+                'name' => $currentLogin?->device ?? $request->userAgent() ?? 'Unknown device',
+                'last_used_at' => now(),
+                'ip' => $currentLogin?->ip_address ?? $request->ip(),
+                'login_type' => $currentLogin?->login_type ?? 'session',
+                'created_at' => $currentLogin?->logged_in_at ?? now(),
+                'updated_at' => $currentLogin?->updated_at,
+            ];
+        }
+
+        $current_token['ipInfo'] = array_merge(
+            ['countryName' => '', 'countryCode' => '', 'cityName' => '', 'regionName' => ''],
+            collect(IP2LocationLaravel::get($current_token['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName'])->all()
+        );
         foreach ($access_tokens as $accessToken) {
-            $accessToken['ipInfo'] = collect(IP2LocationLaravel::get($accessToken['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName']);
+            $accessToken['ipInfo'] = array_merge(
+                ['countryName' => '', 'countryCode' => '', 'cityName' => '', 'regionName' => ''],
+                collect(IP2LocationLaravel::get($accessToken['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName'])->all()
+            );
         }
         return response()->json(['message' => 'success', 'access_tokens' => $access_tokens, 'current_token' => $current_token], 200);
     }
 
     public function terminateSession(Request $request)
     {
-        $user = auth('api')->user();
+        $user = $request->user();
         $currentUserToken = $user->currentAccessToken();
+        $currentTokenCreatedAt = $this->currentAuthenticationCreatedAt($user, $currentUserToken);
 
         $token_id = $request->input("id");
         $token = $user->tokens()->where('id', $token_id)->first();
 
         $currentTime = Carbon::now();
-        $currentTokenCreatedAt = Carbon::parse($currentUserToken->created_at);
         $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
 
         if ($token) {
@@ -97,15 +127,15 @@ class ProfileController extends Controller
     }
     public function terminateAllSession(Request $request)
     {
-        $user = auth('api')->user();
+        $user = $request->user();
         $currentUserToken = $user->currentAccessToken();
+        $currentTokenCreatedAt = $this->currentAuthenticationCreatedAt($user, $currentUserToken);
 
         $currentTime = Carbon::now();
-        $currentTokenCreatedAt = Carbon::parse($currentUserToken->created_at);
         $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
 
         if ($diffInHours > 6) {
-            if ($currentUserToken) {
+            if ($currentUserToken instanceof PersonalAccessToken) {
                 $tokens = $user->tokens()->whereNot('id', $currentUserToken->id)->get();
 
                 foreach ($tokens as $token) {
@@ -127,14 +157,16 @@ class ProfileController extends Controller
                 }
             }
 
-            $user->sessions()->delete();
+            if ($request->hasSession()) {
+                $user->sessions()->where('id', '!=', $request->session()->getId())->delete();
+            }
             $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
             return response()->json(['message' => 'success', 'access_tokens' => $access_tokens], 200);
         } else {
             $latestToken = $user->tokens()->latest()->first();
-            $latestTokenCreatedAt = Carbon::parse($latestToken->created_at);
-            if ($latestTokenCreatedAt > $currentTokenCreatedAt) {
-                if ($currentUserToken) {
+            $latestTokenCreatedAt = $latestToken ? Carbon::parse($latestToken->created_at) : null;
+            if ($latestTokenCreatedAt && $latestTokenCreatedAt > $currentTokenCreatedAt) {
+                if ($currentUserToken instanceof PersonalAccessToken) {
                     $tokens = $user->tokens()->whereNot('id', $currentUserToken->id)->get();
                     foreach ($tokens as $token) {
                         // ثبت logged_out_at قبل از حذف توکن
@@ -155,7 +187,9 @@ class ProfileController extends Controller
                     }
                 }
 
-                $user->sessions()->delete();
+                if ($request->hasSession()) {
+                    $user->sessions()->where('id', '!=', $request->session()->getId())->delete();
+                }
                 $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
                 foreach ($access_tokens as $accessToken) {
                     $accessToken['country'] = collect(IP2LocationLaravel::get($accessToken['ip']))
@@ -166,6 +200,21 @@ class ProfileController extends Controller
                 return response()->json(['message' => 'Error: Please use an older session'], 403);
             }
         }
+    }
+
+    private function currentAuthenticationCreatedAt(User $user, PersonalAccessToken|TransientToken|null $currentToken): Carbon
+    {
+        if ($currentToken instanceof PersonalAccessToken) {
+            return Carbon::parse($currentToken->created_at);
+        }
+
+        $currentLogin = UserLogin::where('user_id', $user->id)
+            ->whereNull('token_id')
+            ->whereNull('logged_out_at')
+            ->latest('logged_in_at')
+            ->first();
+
+        return Carbon::parse($currentLogin?->logged_in_at ?? now());
     }
 
 
@@ -283,9 +332,13 @@ class ProfileController extends Controller
     public function changePassword(Request $request)
     {
         $user = auth('api')->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
         $validData = Validator::make($request->all(), [
             'oldPassword' => ['required', new MatchOldPassword],
-            'newPassword' => ['required', 'regex:/^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$/', 'different:old-password'],
+            'newPassword' => ['required', 'regex:/^(?=.*?[A-Z])(?=.*?[a-z])(?=.*?[0-9])(?=.*?[#?!@$%^&*-]).{8,}$/', 'different:oldPassword'],
         ]);
 
         if (!$validData->passes()) {
@@ -321,6 +374,10 @@ class ProfileController extends Controller
     public function updateProfile(Request $request)
     {
         $current_user = auth('api')->user();
+        if (! $current_user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
+        }
+
         $validData = Validator::make($request->all(), [
             'user.first_name' => ['required', 'string', 'max:255', 'min:3'],
             'user.last_name' => ['required', 'string', 'max:255', 'min:3'],
@@ -346,20 +403,17 @@ class ProfileController extends Controller
                 $infoData['birth_date'] = Jalalian::fromFormat('Y/m/d', $infoData['birth_date'])->toCarbon()->format('Y-m-d');
             }
 
-            $updateUser = $current_user->update($userData);
-            $updateInfo = $current_user->info()->update($infoData);
+            $current_user->update($userData);
+            $current_user->info()->updateOrCreate([], $infoData);
 
-            if ($updateUser && $updateInfo) {
-                try {
-                    app(\App\Services\Messenger\MessengerService::class)
-                        ->broadcastUserProfileUpdated($current_user->fresh());
-                } catch (\Throwable $e) {
-                    report($e);
-                }
-
-                return response()->json(['message' => 'Success: Data has been updated.'], 200);
+            try {
+                app(\App\Services\Messenger\MessengerService::class)
+                    ->broadcastUserProfileUpdated($current_user->fresh());
+            } catch (\Throwable $e) {
+                report($e);
             }
 
+            return response()->json(['message' => 'Success: Data has been updated.'], 200);
         }
     }
 

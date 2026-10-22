@@ -5,10 +5,9 @@ namespace App\Http\Controllers\Api\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\UserLogin;
-use GuzzleHttp\Promise\Create;
+use App\Services\Auth\IssueLoginCredential;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use App\Rules\Recaptcha;
@@ -66,22 +65,7 @@ class LoginController extends Controller
             'deactivated_by' => null,
         ]);
 
-        $token = $user->createToken($request->userAgent());
-
-        $accessToken = $token->accessToken ?? $token->token;
-
-        $accessToken->ip = request()->ip();
-        $accessToken->login_type = 'password';
-
-        $accessToken->save();
-
-        UserLogin::create([
-            'user_id' => $user->id,
-            'device' => $request->header('User-Agent') ?? 'unknown',
-            'ip_address' => $request->ip(),
-            'token_id' => $token->accessToken->id,
-            'logged_in_at' => now(),
-        ]);
+        $credential = app(IssueLoginCredential::class)->issue($request, $user, 'password');
 
         $userData = [
             'first_name' => $user->first_name,
@@ -104,25 +88,42 @@ class LoginController extends Controller
 
         event(new Login(false, $user, false));
         
-        return response()->json(['user' => $userData, 'token' => $token->plainTextToken], 200);
+        return response()->json([
+            'user' => $userData,
+            'token' => $credential['token'],
+            'auth_mode' => $credential['token'] === null ? 'session' : 'bearer',
+        ], 200);
 
     }
 
     public function logout(Request $request)
     {
-        $user = auth('api')->user();
-        $token = $user->currentAccessToken();
-
-        $login = UserLogin::where('token_id', $token->id)->latest()->first();
-        if ($login) {
-            $login->update([
-                'logged_out_at' => now(),
-            ]);
+        $user = $request->user();
+        if (! $user) {
+            return response()->json(['message' => 'Unauthenticated.'], 401);
         }
 
-        $token->delete();
+        $token = $user->currentAccessToken();
+        if ($token && method_exists($token, 'delete')) {
+            $login = UserLogin::where('token_id', $token->id)->latest()->first();
+            if ($login) {
+                $login->update(['logged_out_at' => now()]);
+            }
+            $token->delete();
+        } else {
+            $login = UserLogin::where('user_id', $user->id)
+                ->whereNull('token_id')
+                ->whereNull('logged_out_at')
+                ->latest('logged_in_at')
+                ->first();
+            if ($login) {
+                $login->update(['logged_out_at' => now()]);
+            }
+            auth('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+        }
 
         return response()->json(['message' => 'با موفقیت خارج شدید']);
     }
 }
-
