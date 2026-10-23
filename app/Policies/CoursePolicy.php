@@ -38,6 +38,26 @@ class CoursePolicy
         return ContentScope::for($user)->canCourse($course, 'publish');
     }
 
+    public function requestPublish(User $user, Course $course): bool
+    {
+        return ContentScope::for($user)->canCourse($course, 'request_publish');
+    }
+
+    public function approvePublish(User $user, Course $course): bool
+    {
+        return ContentScope::for($user)->canCourse($course, 'approve_publish');
+    }
+
+    public function rejectPublish(User $user, Course $course): bool
+    {
+        return ContentScope::for($user)->canCourse($course, 'reject_publish');
+    }
+
+    public function reviewPublish(User $user, Course $course): bool
+    {
+        return ContentScope::for($user)->canCourse($course, 'review_publish');
+    }
+
     public function assignUser(User $user, Course $course): bool
     {
         return ContentScope::for($user)->canCourse($course, 'assign_user');

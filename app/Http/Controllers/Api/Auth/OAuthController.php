@@ -102,12 +102,12 @@ class OAuthController extends Controller
             }
 
 
-            $user->update([
+            $user->forceFill([
                 'failed_login_attempts' => 0,
                 'deactivated_until' => null,
                 'deactivation_reason' => null,
                 'deactivated_by' => null,
-            ]);
+            ])->save();
 
             $user->providers()->updateOrCreate(
                 ['provider' => $driver],
@@ -131,7 +131,6 @@ class OAuthController extends Controller
                 'first_name' => $first_name,
                 'last_name' => ' ',
                 'email' => $providerUser->getEmail(),
-                'email_verified_at' => now(),
                 'role' => 'student',
                 // user can use reset password to create a password
                 'password' => bcrypt(Str::random(16)),
@@ -141,6 +140,7 @@ class OAuthController extends Controller
                 'last_seen' => Carbon::now(),
 
             ]);
+            $user->forceFill(['email_verified_at' => now()])->save();
 
             $user->providers()->create([
                 'provider' => $driver,

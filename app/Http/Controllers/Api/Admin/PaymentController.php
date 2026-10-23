@@ -1216,6 +1216,10 @@ class PaymentController extends Controller
      */
     private function handleWalletPayment(Payment $payment, \App\Models\User $user, $walletItems = null)
     {
+        if ($user->wallets()->where('payment_id', $payment->id)->where('type', 'increase')->exists()) {
+            return;
+        }
+
         if ($walletItems && is_array($walletItems)) {
             // Handle multiple wallet items
             foreach ($walletItems as $walletItem) {

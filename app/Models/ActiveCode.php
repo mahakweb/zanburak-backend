@@ -34,7 +34,7 @@ class ActiveCode extends Model
 
             do{
 
-                $code = mt_rand(100000, 999999);
+                $code = random_int(100000, 999999);
 
             }while($this->checkCodeIsUnique($phone, $code));
 
@@ -85,7 +85,7 @@ class ActiveCode extends Model
         }
 
         do {
-            $code = mt_rand(100000, 999999);
+            $code = random_int(100000, 999999);
         } while ($this->contactHasCode($contact, $code));
 
         $data = [

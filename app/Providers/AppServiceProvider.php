@@ -4,7 +4,6 @@ namespace App\Providers;
 
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Facades\Request;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use App\Models\Score;
@@ -53,8 +52,7 @@ class AppServiceProvider extends ServiceProvider
         Episode::observe(SearchSynonymRefreshObserver::class);
         Question::observe(SearchSynonymRefreshObserver::class);
 
-        // Use https links instead http links
-        if (Request::server('HTTP_X_FORWARDED_PROTO') == 'https') {
+        if ($this->app->environment('production') || str_starts_with((string) config('app.url'), 'https://')) {
             URL::forceScheme('https');
         }
 

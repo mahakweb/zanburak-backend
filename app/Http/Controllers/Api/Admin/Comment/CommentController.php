@@ -30,12 +30,7 @@ class CommentController extends Controller
         $sort = $request->input('sort', 'newest'); // newest | oldest
         $sortOrder = $sort === 'oldest' ? 'asc' : 'desc';
 
-        $status = $request->input('status', 'all'); // all | published | unpublished
-        $statusFilter = match ($status) {
-            'published' => 1,
-            'unpublished' => 0,
-            default => null,
-        };
+        $status = $request->input('status', 'all'); // all | pending | approved | rejected | published | unpublished
 
         $viewMode = $request->input('viewMode', 'table'); // table | grid
         $withChildren = $request->input('with') === 'children' || $viewMode === 'grid';
@@ -62,9 +57,12 @@ class CommentController extends Controller
                 $commentsQuery->where('commentable_type', $commentable_type);
             }
 
-            if (!is_null($statusFilter)) {
-                $commentsQuery->where('approved', $statusFilter);
+            $commentableId = (int) $request->input('commentable_id');
+            if ($commentableId > 0) {
+                $commentsQuery->where('commentable_id', $commentableId);
             }
+
+            $commentsQuery->ofModerationStatus($status);
 
             // User filter
             if ($userId) {
@@ -91,14 +89,13 @@ class CommentController extends Controller
                 ->take($commentsPerPage)
                 ->get();
 
-            $result = $paginatedComments->map(function (Comment $item) use ($statusFilter, $sortOrder) {
+            $result = $paginatedComments->map(function (Comment $item) use ($status, $sortOrder) {
                 $commentable = $item->commentable;
                 $commentable_type = $item->commentable_type;
 
-                $base = [
+                $base = array_merge([
                     'id' => $item->id,
                     'comment' => $item->comment,
-                    'approved' => $item->approved,
                     'created_at' => $item->created_at,
                     'updated_at' => $item->updated_at,
                     'parent_id' => $item->parent_id,
@@ -106,29 +103,25 @@ class CommentController extends Controller
                     'user' => $item->user
                         ? $item->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                         : null,
-                ];
+                ], $item->moderationFields());
 
                 // Load children
-                $childrenQuery = $item->childs();
-                if (!is_null($statusFilter)) {
-                    $childrenQuery->where('approved', $statusFilter);
-                }
+                $childrenQuery = $item->childs()->ofModerationStatus($status);
                 $children = $childrenQuery->orderBy('created_at', $sortOrder)
                     ->with(['user'])
                     ->get();
 
                 $base['children'] = $children->map(function (Comment $child) {
-                    return [
+                    return array_merge([
                         'id' => $child->id,
                         'comment' => $child->comment,
-                        'approved' => $child->approved,
                         'created_at' => $child->created_at,
                         'updated_at' => $child->updated_at,
                         'parent_id' => $child->parent_id,
                         'user' => $child->user
                             ? $child->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                             : null,
-                    ];
+                    ], $child->moderationFields());
                 })->values();
 
                 // Commentable info
@@ -183,9 +176,12 @@ class CommentController extends Controller
                 $commentsQuery->where('commentable_type', $commentable_type);
             }
 
-            if (!is_null($statusFilter)) {
-                $commentsQuery->where('approved', $statusFilter);
+            $commentableId = (int) $request->input('commentable_id');
+            if ($commentableId > 0) {
+                $commentsQuery->where('commentable_id', $commentableId);
             }
+
+            $commentsQuery->ofModerationStatus($status);
 
             // User filter
             if ($userId) {
@@ -216,10 +212,9 @@ class CommentController extends Controller
                 $commentable = $item->commentable;
                 $commentable_type = $item->commentable_type;
 
-                $base = [
+                $base = array_merge([
                     'id' => $item->id,
                     'comment' => $item->comment,
-                    'approved' => $item->approved,
                     'created_at' => $item->created_at,
                     'updated_at' => $item->updated_at,
                     'parent_id' => $item->parent_id,
@@ -227,20 +222,19 @@ class CommentController extends Controller
                     'user' => $item->user
                         ? $item->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                         : null,
-                ];
+                ], $item->moderationFields());
 
                 // Parent comment (if this is a reply)
                 $base['parent'] = null;
                 if ($item->relationLoaded('parent') && $item->parent) {
-                    $base['parent'] = [
+                    $base['parent'] = array_merge([
                         'id' => $item->parent->id,
                         'comment' => $item->parent->comment,
-                        'approved' => $item->parent->approved,
                         'created_at' => $item->parent->created_at,
                         'user' => $item->parent->user
                             ? $item->parent->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                             : null,
-                    ];
+                    ], $item->parent->moderationFields());
                 }
 
                 // Commentable info
@@ -309,24 +303,26 @@ class CommentController extends Controller
         }
 
         $this->contentScope()->authorizeAction('comments', 'moderate', $comment);
-        
-        $wasApproved = $comment->approved;
-        $comment->approved = !$comment->approved;
+
+        $wasApproved = $comment->isApproved();
+        $requestedStatus = Comment::normalizeStatus($request->input('status'));
+        if ($requestedStatus) {
+            $comment->applyModerationStatus($requestedStatus);
+        } else {
+            $comment->applyModerationStatus($wasApproved ? Comment::STATUS_PENDING : Comment::STATUS_APPROVED);
+        }
         $comment->save();
 
-        // ارسال اطلاع‌رسانی در صورت تایید کامنت
-        if ($comment->approved && ! $wasApproved) {
+        if ($comment->isApproved() && ! $wasApproved) {
             $this->notifyCommentApproved($comment);
         }
 
-        $response = [
+        $response = array_merge([
             'id' => $comment->id,
             'comment' => $comment,
-            'approved' => $comment->approved,
             'created_at' => $comment->created_at,
-            'updated_at' => $comment->updated_at
-
-        ];
+            'updated_at' => $comment->updated_at,
+        ], $comment->moderationFields());
 
         return response()->json(['message' => 'Success, comment updated successfully', 'comment' => $response], 200);
     }
@@ -336,7 +332,7 @@ class CommentController extends Controller
         $validator = Validator::make($request->all(), [
             'ids' => 'required|array|min:1',
             'ids.*' => 'integer|exists:comments,id',
-            'action' => 'required|in:approve,unapprove,delete',
+            'action' => 'required|in:approve,unapprove,reject,pending,delete',
         ]);
 
         if ($validator->fails()) {
@@ -362,16 +358,20 @@ class CommentController extends Controller
             }
 
             $this->contentScope()->authorizeAction('comments', 'moderate', $comment);
-            $wasApproved = (bool) $comment->approved;
+            $wasApproved = $comment->isApproved();
+            $targetStatus = match ($action) {
+                'approve' => Comment::STATUS_APPROVED,
+                'reject' => Comment::STATUS_REJECTED,
+                'unapprove', 'pending' => Comment::STATUS_PENDING,
+                default => null,
+            };
 
-            if ($action === 'approve' && ! $wasApproved) {
-                $comment->approved = true;
+            if ($targetStatus && $comment->normalizedStatus() !== $targetStatus) {
+                $comment->applyModerationStatus($targetStatus);
                 $comment->save();
-                $this->notifyCommentApproved($comment);
-                $affected++;
-            } elseif ($action === 'unapprove' && $wasApproved) {
-                $comment->approved = false;
-                $comment->save();
+                if ($targetStatus === Comment::STATUS_APPROVED && ! $wasApproved) {
+                    $this->notifyCommentApproved($comment);
+                }
                 $affected++;
             }
         }
@@ -464,14 +464,16 @@ class CommentController extends Controller
                 'user_id' => auth('api')->user()->id,
                 'comment' => $validData['comment'],
                 'approved' => true,
+                'status' => Comment::STATUS_APPROVED,
                 'parent_id' => $parent->id,
                 'commentable_id' => $parent->commentable_id,
                 'commentable_type' => $parent->commentable_type
             ]);
 
-            if ($request->parent_approved) {
-                $parent->approved = true;
+            if ($request->parent_approved && ! $parent->isApproved()) {
+                $parent->applyModerationStatus(Comment::STATUS_APPROVED);
                 $parent->save();
+                $this->notifyCommentApproved($parent);
             }
 
             // ارسال اطلاع‌رسانی به صاحب کامنت والد در صورت وجود
@@ -483,15 +485,14 @@ class CommentController extends Controller
                 event(new \App\Events\Comment\ReplyToComment($parent, $replier, $commentableTitle, $commentableUrl));
             }
 
-            $response = [
+            $response = array_merge([
                 'id' => $reply->id,
                 'comment' => $reply->comment,
-                'approved' => $reply->approved,
                 'created_at' => $reply->created_at,
                 'parent_id' => $reply->parent_id,
                 'user' => $reply->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic'),
                 'children' => [],
-            ];
+            ], $reply->moderationFields());
 
             return response()->json([
                 'message' => 'success, your reply submited successfully.',
@@ -530,10 +531,9 @@ class CommentController extends Controller
         $commentable = $comment->commentable;
         $commentable_type = $comment->commentable_type;
 
-        $response = [
+        $response = array_merge([
             'id' => $comment->id,
             'comment' => $comment->comment,
-            'approved' => $comment->approved,
             'created_at' => $comment->created_at,
             'updated_at' => $comment->updated_at,
             'parent_id' => $comment->parent_id,
@@ -541,20 +541,19 @@ class CommentController extends Controller
             'user' => $comment->user
                 ? $comment->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                 : null,
-        ];
+        ], $comment->moderationFields());
 
         // Parent comment (if this is a reply)
         $response['parent'] = null;
         if ($comment->parent) {
-            $response['parent'] = [
+            $response['parent'] = array_merge([
                 'id' => $comment->parent->id,
                 'comment' => $comment->parent->comment,
-                'approved' => $comment->parent->approved,
                 'created_at' => $comment->parent->created_at,
                 'user' => $comment->parent->user
                     ? $comment->parent->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')
                     : null,
-            ];
+            ], $comment->parent->moderationFields());
         }
 
         // Commentable info
@@ -644,8 +643,9 @@ class CommentController extends Controller
             'message' => 'Success',
             'stats' => [
                 'total' => $baseQuery()->count(),
-                'pending' => $baseQuery()->where('approved', false)->where('parent_id', 0)->count(),
-                'approved' => $baseQuery()->where('approved', true)->count(),
+                'pending' => $baseQuery()->where('status', Comment::STATUS_PENDING)->count(),
+                'approved' => $baseQuery()->where('status', Comment::STATUS_APPROVED)->count(),
+                'rejected' => $baseQuery()->where('status', Comment::STATUS_REJECTED)->count(),
                 'replies' => $baseQuery()->where('parent_id', '>', 0)->count(),
                 'today' => $baseQuery()->where('created_at', '>=', $today)->count(),
                 'this_week' => $baseQuery()->where('created_at', '>=', now()->startOfWeek())->count(),

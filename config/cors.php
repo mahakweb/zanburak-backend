@@ -17,7 +17,7 @@ return [
 
     'paths' => ['api/*', 'sanctum/csrf-cookie', 'broadcasting/auth'],
 
-    'allowed_methods' => ['*'],
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'],
 
     /*
     | You cannot use '*' with credentials. Prefer explicit origins via env or patterns.
@@ -26,13 +26,13 @@ return [
     */
     'allowed_origins' => array_filter(array_map('trim', explode(',', env('CORS_ALLOWED_ORIGINS', 'http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001')))),
 
-    // Allow localhost on any port and any subdomain of zanburak.ir
-    'allowed_origins_patterns' => [
-        '#^https?://(localhost|127\.0\.0\.1)(:\d+)?$#',
-        '#^https?://([a-z0-9-]+\.)*zanburak\.ir$#i',
-    ],
+    // Local HTTP is development-only. Production zanburak.ir origins must be HTTPS.
+    'allowed_origins_patterns' => array_values(array_filter([
+        env('APP_ENV') === 'production' ? null : '#^https?://(localhost|127\.0\.0\.1)(:\d+)?$#',
+        '#^https://([a-z0-9-]+\.)*zanburak\.ir$#i',
+    ])),
 
-    'allowed_headers' => ['*'],
+    'allowed_headers' => ['Content-Type', 'Authorization', 'X-Requested-With', 'X-XSRF-TOKEN', 'X-Auth-Mode', 'Accept', 'Origin', 'X-Zanburak-Player'],
 
     'exposed_headers' => [],
 

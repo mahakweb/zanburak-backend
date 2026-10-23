@@ -142,10 +142,19 @@ class EpisodeController extends Controller
                         $size = null;
                         if (!empty($url)) {
                             try {
-                                $head = Http::withHeaders(['Accept' => '*/*'])->head($url);
-                                $len = $head->header('Content-Length');
-                                if (is_numeric($len)) {
-                                    $size = (int) $len;
+                                $host = strtolower((string) (parse_url($url, PHP_URL_HOST) ?? ''));
+                                $scheme = strtolower((string) (parse_url($url, PHP_URL_SCHEME) ?? ''));
+                                $allowedHosts = array_filter([
+                                    parse_url((string) config('filesystems.disks.static.url'), PHP_URL_HOST),
+                                    parse_url((string) config('filesystems.disks.dl.url'), PHP_URL_HOST),
+                                    parse_url((string) config('app.url'), PHP_URL_HOST),
+                                ]);
+                                if ($scheme === 'https' && $host && in_array($host, $allowedHosts, true)) {
+                                    $head = Http::withHeaders(['Accept' => '*/*'])->timeout(3)->head($url);
+                                    $len = $head->header('Content-Length');
+                                    if (is_numeric($len)) {
+                                        $size = (int) $len;
+                                    }
                                 }
                             } catch (\Throwable $e) { /* ignore */ }
                         }
@@ -322,6 +331,7 @@ class EpisodeController extends Controller
                 $url = URL::temporarySignedRoute('api.episode-download', now()->addMinutes(20), [
                     'episode' => $episode->id,
                     'quality' => $quality,
+                    'uid' => $user->id,
                 ]);
 
                 return response()->json(['message' => 'Success', 'url' => $url]);
@@ -359,6 +369,12 @@ class EpisodeController extends Controller
     public function episodeDownload(Episode $episode, Request $request)
     {
         try {
+            $user = \App\Models\User::query()->find((int) $request->query('uid'));
+            $course = $episode->section?->course;
+            if (! $user || ! $course || ! $user->canDownloadCourse($course)) {
+                return response()->json(['message' => 'You do not have access to download this file'], 403);
+            }
+
             $downloads = $episode->videos->where('type', 'download');
             if ($downloads->isEmpty()) {
                 return response()->json(['message' => 'File not found'], 404);

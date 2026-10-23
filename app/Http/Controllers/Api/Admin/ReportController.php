@@ -60,6 +60,7 @@ class ReportController extends Controller
             $query->where(function($q) use ($search) {
                 // Search in report text
                 $q->where('report', 'like', "%{$search}%")
+                  ->orWhere('description', 'like', "%{$search}%")
                   // Search in report ID
                   ->orWhere('id', 'like', "%{$search}%")
                   // Search in user who reported (reporter)
@@ -317,12 +318,19 @@ class ReportController extends Controller
                         ];
                         break;
                     case 'comment':
+                        $commentable = $reportable->commentable;
+                        $commentableType = strtolower(class_basename((string) $reportable->commentable_type));
                         $reportableData = [
                             'id' => $reportable->id,
                             'comment' => $reportable->comment,
                             'approved' => $reportable->approved,
-                            'commentable_type' => $reportable->commentable_type,
+                            'commentable_type' => $commentableType,
                             'commentable_id' => $reportable->commentable_id,
+                            'commentable' => $commentable ? [
+                                'id' => $commentable->id,
+                                'slug' => $commentable->slug ?? null,
+                                'title' => $commentable->title ?? $commentable->subject ?? null,
+                            ] : null,
                             'user' => $reportable->user ? [
                                 'id' => $reportable->user->id,
                                 'name' => $reportable->user->first_name . ' ' . $reportable->user->last_name,
@@ -369,6 +377,7 @@ class ReportController extends Controller
             return [
                 'id' => $report->id,
                 'report' => $report->report,
+                'description' => $report->description,
                 'status' => $report->status,
                 'reportable_type' => strtolower($displayType),
                 'reportable_type_full' => $report->reportable_type,
@@ -540,8 +549,7 @@ class ReportController extends Controller
             return response()->json(['message' => 'Report not found'], 404);
         }
 
-        $report->normalizeReportableType();
-        $reportable = $report->reportable;
+        $reportable = $this->resolveReportable($report);
 
         if (!$reportable) {
             return response()->json(['message' => 'Reported content not found'], 404);
@@ -551,44 +559,7 @@ class ReportController extends Controller
 
         DB::beginTransaction();
         try {
-            $type = class_basename($report->reportable_type);
-            if (empty($type)) {
-                $type = $report->reportable_type;
-            }
-            
-            switch (strtolower($type)) {
-                case 'question':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = false;
-                        $reportable->save();
-                    }
-                    break;
-                case 'answer':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = false;
-                        $reportable->save();
-                    }
-                    break;
-                case 'comment':
-                    if (isset($reportable->approved)) {
-                        $reportable->approved = false;
-                        $reportable->save();
-                    }
-                    break;
-                case 'course':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = false;
-                        $reportable->save();
-                    }
-                    break;
-                case 'article':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = false;
-                        $reportable->status = 'draft';
-                        $reportable->save();
-                    }
-                    break;
-            }
+            $this->setReportableActive($reportable, false);
 
             // Mark report as resolved
             $report->status = true;
@@ -614,7 +585,7 @@ class ReportController extends Controller
 
             return response()->json([
                 'message' => 'Content deactivated successfully',
-                'report' => $report->fresh(['user', 'reportable'])
+                'report' => $report->fresh(['user'])
             ], 200);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -636,9 +607,7 @@ class ReportController extends Controller
             return response()->json(['message' => 'Report not found'], 404);
         }
 
-        // Normalize reportable_type before loading relation
-        $report->normalizeReportableType();
-        $reportable = $report->reportable;
+        $reportable = $this->resolveReportable($report);
 
         if (!$reportable) {
             return response()->json(['message' => 'Reported content not found'], 404);
@@ -646,7 +615,7 @@ class ReportController extends Controller
 
         DB::beginTransaction();
         try {
-            $reportableType = $report->reportable_type;
+            $reportableType = $report->reportable_type ?: get_class($reportable);
             $reportableId = $report->reportable_id;
             
             // Get base class name for query
@@ -687,8 +656,7 @@ class ReportController extends Controller
                 }
             }
 
-            // Delete the content
-            $reportable->delete();
+            $this->deleteReportable($reportable);
 
             // Delete all reports for this content (check both full and short class names)
             Report::where(function($q) use ($reportableType, $baseType) {
@@ -723,9 +691,7 @@ class ReportController extends Controller
             return response()->json(['message' => 'Report not found'], 404);
         }
 
-        // Normalize reportable_type before loading relation
-        $report->normalizeReportableType();
-        $reportable = $report->reportable;
+        $reportable = $this->resolveReportable($report);
 
         if (!$reportable) {
             return response()->json(['message' => 'Reported content not found'], 404);
@@ -733,44 +699,7 @@ class ReportController extends Controller
 
         DB::beginTransaction();
         try {
-            $type = class_basename($report->reportable_type);
-            if (empty($type)) {
-                $type = $report->reportable_type;
-            }
-            
-            switch (strtolower($type)) {
-                case 'question':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = true;
-                        $reportable->save();
-                    }
-                    break;
-                case 'answer':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = true;
-                        $reportable->save();
-                    }
-                    break;
-                case 'comment':
-                    if (isset($reportable->approved)) {
-                        $reportable->approved = true;
-                        $reportable->save();
-                    }
-                    break;
-                case 'course':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = true;
-                        $reportable->save();
-                    }
-                    break;
-                case 'article':
-                    if (isset($reportable->publish)) {
-                        $reportable->publish = true;
-                        $reportable->status = 'published';
-                        $reportable->save();
-                    }
-                    break;
-            }
+            $this->setReportableActive($reportable, true);
 
             DB::commit();
 
@@ -785,7 +714,7 @@ class ReportController extends Controller
 
             return response()->json([
                 'message' => 'Content activated successfully',
-                'report' => $report->fresh(['user', 'reportable'])
+                'report' => $report->fresh(['user'])
             ], 200);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -794,6 +723,65 @@ class ReportController extends Controller
                 'error' => $e->getMessage()
             ], 500);
         }
+    }
+
+    private function reportableModelClass(?string $type): ?string
+    {
+        $base = strtolower(class_basename((string) $type));
+
+        return match ($base) {
+            'question' => Question::class,
+            'answer' => Answer::class,
+            'comment' => Comment::class,
+            'course' => Course::class,
+            'article' => Article::class,
+            default => (is_string($type) && class_exists($type)) ? $type : null,
+        };
+    }
+
+    private function resolveReportable(Report $report)
+    {
+        $class = $this->reportableModelClass($report->reportable_type);
+        if ($class) {
+            $model = $class::find($report->reportable_id);
+            if ($model) {
+                return $model;
+            }
+        }
+
+        $report->normalizeReportableType();
+        $report->unsetRelation('reportable');
+
+        return $report->reportable;
+    }
+
+    private function setReportableActive($reportable, bool $active): void
+    {
+        $type = strtolower(class_basename($reportable));
+
+        if ($type === 'comment') {
+            $reportable->approved = $active;
+        } else {
+            $reportable->publish = $active;
+            if ($type === 'article') {
+                $reportable->status = $active ? 'published' : 'draft';
+            }
+        }
+
+        $reportable->saveQuietly();
+    }
+
+    private function deleteReportable($reportable): void
+    {
+        $type = strtolower(class_basename($reportable));
+
+        if ($type === 'question' && method_exists($reportable, 'answers')) {
+            $reportable->answers()->each(function ($answer) {
+                $answer->deleteQuietly();
+            });
+        }
+
+        $reportable->deleteQuietly();
     }
 
     /**

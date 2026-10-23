@@ -7,9 +7,9 @@ Route::post('get-plans-list', [\App\Http\Controllers\Api\IndexController::class,
 Route::post('/search', [\App\Http\Controllers\Api\SearchController::class, 'search'])->name('api.search');
 
 // Editor upload
-Route::middleware('auth:sanctum')->post('/editor/uploadImage', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadImage'])->name('api.editor.upload-image');
-Route::middleware('auth:sanctum')->post('/editor/uploadFile', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadFile'])->name('api.editor.upload-file');
-Route::middleware('auth:sanctum')->post('/editor/uploadVideo', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadVideo'])->name('api.editor.upload-video');
+Route::middleware(['auth:sanctum', 'throttle:uploads'])->post('/editor/uploadImage', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadImage'])->name('api.editor.upload-image');
+Route::middleware(['auth:sanctum', 'throttle:uploads'])->post('/editor/uploadFile', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadFile'])->name('api.editor.upload-file');
+Route::middleware(['auth:sanctum', 'throttle:uploads'])->post('/editor/uploadVideo', [\App\Http\Controllers\Api\IndexController::class, 'editorUploadVideo'])->name('api.editor.upload-video');
 
 // Request project
 Route::middleware('auth:sanctum')->prefix('request-project')->as('api.request-project.')->group(function () {

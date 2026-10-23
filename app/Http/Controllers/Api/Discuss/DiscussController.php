@@ -268,15 +268,18 @@ class DiscussController extends Controller
         $validData = Validator::make($request->all(), [
             'type' => 'required|in:like,dislike',
             'likeable_id' => 'required|exists:answers,id',
+            'likeable_type' => 'nullable|string',
         ]);
 
         if (!$validData->passes()) {
             return response()->json(['message' => 'Error', 'errors' => $validData->errors()->toArray()], 422);
         }
 
-        $className = "App\\Models\\" . ucfirst($request->input('likeable_type'));
-        $model = new $className;
-        $obj = $model::find($request->likeable_id);
+        $className = \App\Support\LikeableMap::resolve($request->input('likeable_type', 'Answer'));
+        if ($className !== \App\Models\Answer::class) {
+            return response()->json(['message' => 'Invalid likeable type'], 422);
+        }
+        $obj = $className::find($request->likeable_id);
 
         if ($obj->user_id == $user->id) {
             return response()->json([

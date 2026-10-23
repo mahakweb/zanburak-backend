@@ -38,6 +38,9 @@ class Permission
             ->where('route_name', $routeName)
             ->get();
 
+        // Unmapped routes stay fail-open so staff can use the admin UI until
+        // permission_routes rows are assigned. Students never reach this for
+        // /api/admin/* because those routes now require the administrator gate.
         if ($routePermissions->isEmpty()) {
             return true;
         }

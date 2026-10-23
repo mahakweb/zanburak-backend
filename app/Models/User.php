@@ -40,12 +40,9 @@ class User extends Authenticatable implements MustVerifyEmail
         'mobile',
         'mobile_verified_at',
         'password',
-        'is_superuser',
-        'is_staff',
         'role',
         'username',
         'wallet_balance',
-        'remember_token',
         'last_seen',
         'profile_pic',
         'cover_pic',
@@ -56,10 +53,6 @@ class User extends Authenticatable implements MustVerifyEmail
         'notify_sms',
         'notify_telegram',
         'notify_site',
-        'deactivated_by',
-        'deactivation_reason',
-        'deactivated_until',
-        'failed_login_attempts',
         'referral_code',
     ];
 

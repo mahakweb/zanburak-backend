@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use App\Services\UploadTokenService;
+use App\Services\Course\EpisodePublishService;
 use Ip2location\IP2LocationLaravel\Facade\IP2LocationLaravel;
 
 class EpisodeController extends Controller
@@ -106,7 +107,7 @@ class EpisodeController extends Controller
 
         return response()->json([
             'message' => 'Success',
-            'episode' => [
+            'episode' => array_merge([
                 'id' => $episode->id,
                 'title' => $episode->title,
                 'english_title' => $episode->english_title,
@@ -124,7 +125,7 @@ class EpisodeController extends Controller
                 'video_progress' => $rawVideo?->progress,
                 'attach' => $attach,
                 'attachs' => $attachs,
-            ],
+            ], EpisodePublishService::for(auth()->user())->serializeEpisode($episode, true)),
             'course' => [
                 'id' => $course->id,
                 'title' => $course->title,
@@ -179,6 +180,7 @@ class EpisodeController extends Controller
                 'title' => $validData['title'],
                 'english_title' => $validData['english_title'],
                 'publish' => false,
+                'publish_status' => EpisodePublishService::STATUS_DRAFT,
                 'lock' => $course->type == 'free' ? false : true,
             ]);
 
@@ -255,7 +257,14 @@ class EpisodeController extends Controller
 
             $episode = Episode::find($validData['episode_id']);
             if ($episode) {
+                $publishService = EpisodePublishService::for(auth()->user());
+                $previousPublishStatus = $episode->publish_status ?: ($episode->publish ? EpisodePublishService::STATUS_PUBLISHED : EpisodePublishService::STATUS_DRAFT);
+                $wasPublished = (bool) $episode->publish;
+                $publishResolution = $publishService->resolveOnUpdate($episode, (bool) $validData['publish']);
+                $validData['publish'] = $publishResolution['publish'];
+                $validData['publish_status'] = $publishResolution['publish_status'];
                 $episode->update($validData);
+                $publishService->recordUpdateTransition($episode->fresh(), $previousPublishStatus, $wasPublished);
                 // if ($episode->order != $validData['order']) {
                     $this->reorderCourseEpisodes($course->id);
                 // }
@@ -520,7 +529,7 @@ class EpisodeController extends Controller
 
         $response = [
             'message' => 'Success',
-            'episode' => [
+            'episode' => array_merge([
                 'id' => $episode->id,
                 'title' => $episode->title,
                 'english_title' => $episode->english_title,
@@ -544,7 +553,7 @@ class EpisodeController extends Controller
                     'title' => $episode->section->course->title,
                     'slug' => $episode->section->course->slug,
                 ] : null,
-            ],
+            ], EpisodePublishService::for(auth()->user())->serializeEpisode($episode, true)),
             'statistics' => [
                 'likes_count' => $likesCount,
                 'comments_count' => $commentsCount,
@@ -572,21 +581,13 @@ class EpisodeController extends Controller
                                     }
                                 ]);
                                 
-                                if ($filter === 'approved') {
-                                    $childQuery->where('approved', 1);
-                                } elseif ($filter === 'unapproved') {
-                                    $childQuery->where('approved', 0);
-                                }
+                                $childQuery->ofModerationStatus($filter);
                                 
                                 $childQuery->orderBy('created_at', $sortOrder);
                             }
                         ]);
 
-                    if ($filter === 'approved') {
-                        $commentsQuery->where('approved', 1);
-                    } elseif ($filter === 'unapproved') {
-                        $commentsQuery->where('approved', 0);
-                    }
+                    $commentsQuery->ofModerationStatus($filter);
 
                     $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -598,7 +599,8 @@ class EpisodeController extends Controller
                         return [
                             'id' => $comment->id,
                             'comment' => $comment->comment,
-                            'approved' => $comment->approved,
+                            'approved' => $comment->isApproved(),
+                            'status' => $comment->normalizedStatus(),
                             'created_at' => $comment->created_at,
                             'user' => $comment->user ? [
                                 'id' => $comment->user->id,
@@ -612,7 +614,8 @@ class EpisodeController extends Controller
                                 return [
                                     'id' => $reply->id,
                                     'comment' => $reply->comment,
-                                    'approved' => $reply->approved,
+                                    'approved' => $reply->isApproved(),
+                                    'status' => $reply->normalizedStatus(),
                                     'created_at' => $reply->created_at,
                                     'user' => $reply->user ? [
                                         'id' => $reply->user->id,
@@ -642,11 +645,7 @@ class EpisodeController extends Controller
                             }
                         ]);
 
-                    if ($filter === 'approved') {
-                        $commentsQuery->where('approved', 1);
-                    } elseif ($filter === 'unapproved') {
-                        $commentsQuery->where('approved', 0);
-                    }
+                    $commentsQuery->ofModerationStatus($filter);
 
                     $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -658,7 +657,8 @@ class EpisodeController extends Controller
                         $base = [
                             'id' => $comment->id,
                             'comment' => $comment->comment,
-                            'approved' => $comment->approved,
+                            'approved' => $comment->isApproved(),
+                            'status' => $comment->normalizedStatus(),
                             'created_at' => $comment->created_at,
                             'parent_id' => $comment->parent_id,
                             'user' => $comment->user ? [
@@ -677,7 +677,8 @@ class EpisodeController extends Controller
                             $base['parent'] = [
                                 'id' => $comment->parent->id,
                                 'comment' => $comment->parent->comment,
-                                'approved' => $comment->parent->approved,
+                                'approved' => $comment->parent->isApproved(),
+                                'status' => $comment->parent->normalizedStatus(),
                                 'created_at' => $comment->parent->created_at,
                                 'user' => $comment->parent->user ? [
                                     'id' => $comment->parent->user->id,
@@ -1038,8 +1039,13 @@ class EpisodeController extends Controller
         }
 
         $updateData = [];
+        $publishService = EpisodePublishService::for(auth()->user());
         if ($request->has('publish')) {
-            $updateData['publish'] = $request->input('publish');
+            $previousPublishStatus = $episode->publish_status ?: ($episode->publish ? EpisodePublishService::STATUS_PUBLISHED : EpisodePublishService::STATUS_DRAFT);
+            $wasPublished = (bool) $episode->publish;
+            $publishResolution = $publishService->resolveOnUpdate($episode, (bool) $request->input('publish'));
+            $updateData['publish'] = $publishResolution['publish'];
+            $updateData['publish_status'] = $publishResolution['publish_status'];
         }
         if ($request->has('lock')) {
             $updateData['lock'] = $request->input('lock');
@@ -1047,15 +1053,20 @@ class EpisodeController extends Controller
 
         if (!empty($updateData)) {
             $episode->update($updateData);
+            if (isset($previousPublishStatus)) {
+                $publishService->recordUpdateTransition($episode->fresh(), $previousPublishStatus, $wasPublished);
+            }
         }
+
+        $episode->refresh();
 
         return response()->json([
             'message' => 'Success',
-            'episode' => [
+            'episode' => array_merge([
                 'id' => $episode->id,
                 'publish' => $episode->publish,
                 'lock' => $episode->lock,
-            ]
+            ], $publishService->serializeEpisode($episode)),
         ], 200);
     }
 

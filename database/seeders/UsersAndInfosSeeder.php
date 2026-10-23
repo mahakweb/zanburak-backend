@@ -16,6 +16,13 @@ class UsersAndInfosSeeder extends Seeder
      */
     public function run()
     {
+        User::unguarded(function () {
+            $this->seedUsers();
+        });
+    }
+
+    protected function seedUsers(): void
+    {
         $now = now();
 
         // Create Admin User

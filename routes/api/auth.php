@@ -39,20 +39,23 @@ Route::middleware('auth:sanctum')->group(function () {
 
 // Unified auth endpoints
 Route::prefix('auth')->as('api.auth.')->group(function () {
-    Route::post('identify', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'identify'])->name('identify');
-    Route::post('send-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'sendOtp'])->name('send-otp');
-    Route::post('verify-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyOtp'])->name('verify-otp');
-    Route::post('password-login', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'passwordLogin'])->name('password-login');
+    Route::middleware('throttle:auth')->group(function () {
+        Route::post('identify', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'identify'])->name('identify');
+        Route::post('verify-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyOtp'])->name('verify-otp');
+        Route::post('password-login', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'passwordLogin'])->name('password-login');
+        Route::post('login', [\App\Http\Controllers\Api\Auth\LoginController::class, 'login'])->name('login');
+        Route::post('register', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'register'])->name('register');
+        Route::post('verify-mobile-after-registration', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyMobileAfterRegistration'])->name('verify-mobile-after-registration');
+        Route::post('password/reset/verify-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyResetOtp'])->name('password.reset.verify-otp');
+        Route::post('password/reset', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'resetPassword'])->name('password.reset');
+        Route::post('password/reset-link', [\App\Http\Controllers\Api\Auth\ResetPasswordController::class, 'reset'])->name('password.reset-link');
+        Route::post('password/email', [\App\Http\Controllers\Api\Auth\ForgotPasswordController::class, 'sendResetLinkEmail'])->name('password.email');
+    });
 
-    // Legacy
-    Route::post('login', [\App\Http\Controllers\Api\Auth\LoginController::class, 'login'])->name('login');
-    Route::post('register', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'register'])->name('register');
-    Route::post('verify-mobile-after-registration', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyMobileAfterRegistration'])->name('verify-mobile-after-registration');
-    Route::post('password/reset/send-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'sendResetOtp'])->name('password.reset.send-otp');
-    Route::post('password/reset/verify-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'verifyResetOtp'])->name('password.reset.verify-otp');
-    Route::post('password/reset', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'resetPassword'])->name('password.reset');
-    Route::post('password/reset-link', [\App\Http\Controllers\Api\Auth\ResetPasswordController::class, 'reset'])->name('password.reset-link');
-    Route::post('password/email', [\App\Http\Controllers\Api\Auth\ForgotPasswordController::class, 'sendResetLinkEmail'])->name('password.email');
+    Route::middleware('throttle:auth-otp')->group(function () {
+        Route::post('send-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'sendOtp'])->name('send-otp');
+        Route::post('password/reset/send-otp', [\App\Http\Controllers\Api\Auth\UnifiedAuthController::class, 'sendResetOtp'])->name('password.reset.send-otp');
+    });
 });
 
 Route::get('email/verify/{id}/{hash}', [\App\Http\Controllers\Api\Auth\EmailVerificationController::class, 'verify'])

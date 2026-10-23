@@ -22,6 +22,7 @@ class Kernel extends HttpKernel
         \Illuminate\Foundation\Http\Middleware\ValidatePostSize::class,
         \App\Http\Middleware\TrimStrings::class,
         \Illuminate\Foundation\Http\Middleware\ConvertEmptyStringsToNull::class,
+        \App\Http\Middleware\SecurityHeaders::class,
     ];
 
     /**
@@ -46,6 +47,7 @@ class Kernel extends HttpKernel
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \App\Http\Middleware\Permission::class,
             \App\Http\Middleware\CheckDailyLogin::class,
+            \App\Http\Middleware\CheckActiveUser::class,
         ],
     ];
 
@@ -71,6 +73,7 @@ class Kernel extends HttpKernel
         'teacher' => \App\Http\Middleware\IsTeacher::class,
         'student' => \App\Http\Middleware\IsStudent::class,
         'administrator' => \App\Http\Middleware\IsStaff::class,
+        'admin.api' => \App\Http\Middleware\EnsureAdminApiAccess::class,
         'permission.route' => \App\Http\Middleware\Permission::class,
         'messenger.access' => \App\Http\Middleware\EnsureMessengerAccess::class,
 

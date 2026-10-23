@@ -3,27 +3,23 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Support\LikeableMap;
 use Illuminate\Http\Request;
 
 class LikeController extends Controller
 {
     public function toggleLike(Request $request)
     {
-        $user = auth('api')->user();
+        $user = $request->user() ?: auth('api')->user();
         if (!$user) {
             return response()->json(['Message' => 'Error! Login first'], 403);
         }
     
-        $likeableType = ucfirst($request->input('likeable_type'));
+        $className = LikeableMap::resolve($request->input('likeable_type'));
         $likeableId = $request->input('likeable_id');
     
-        if (!$likeableType || !$likeableId) {
+        if (!$className || !$likeableId) {
             return response()->json(['Message' => 'Invalid likeable type or ID provided'], 400);
-        }
-    
-        $className = "App\\Models\\" . $likeableType;
-        if (!class_exists($className)) {
-            return response()->json(['Message' => 'Invalid likeable type provided'], 400);
         }
     
         $modelInstance = $className::find($likeableId);

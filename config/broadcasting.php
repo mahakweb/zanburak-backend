@@ -62,6 +62,10 @@ return [
                 'scheme' => env('REVERB_BROADCAST_SCHEME', 'http'),
                 'useTLS' => env('REVERB_BROADCAST_SCHEME', 'http') === 'https',
             ],
+            'client_options' => [
+                'timeout' => 2,
+                'connect_timeout' => 1,
+            ],
         ],
 
         'ably' => [

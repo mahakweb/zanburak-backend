@@ -2,8 +2,8 @@
 
 use Illuminate\Support\Facades\Route;
 
-// Admin routes (auth + administrator)
-Route::middleware(['auth:sanctum'])->prefix('admin')->as('api.admin.')->group(function () {
+// Admin routes: Sanctum plus a staff/teacher/permission gate. Students cannot call these.
+Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin.')->group(function () {
     // Route access listing (routes + required permissions)
     Route::get('/routes', [\App\Http\Controllers\Api\Admin\Security\RouteAccessController::class, 'index'])->name('routes.index');
     Route::post('/route-permissions/add', [\App\Http\Controllers\Api\Admin\Security\RouteAccessController::class, 'addPermissions'])->name('routes.permissions.add');
@@ -287,6 +287,27 @@ Route::middleware(['auth:sanctum'])->prefix('admin')->as('api.admin.')->group(fu
     Route::post('/course/{courseSlug}/episodes/reorder', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'reorderEpisodes'])->name('course.episodes.reorder');
     Route::post('/course/{courseSlug}/comments', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'comments'])->name('course.comments');
     Route::post('/course/delete', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'deleteCourses'])->name('course.delete');
+    Route::post('/course/publish-requests', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'index'])->name('course.publish-requests');
+    Route::get('/course/publish-requests/count', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'pendingCount'])->name('course.publish-requests.count');
+    Route::post('/course/{courseSlug}/publish/request', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'requestPublish'])->name('course.publish.request');
+    Route::post('/course/{courseSlug}/publish/cancel', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'cancel'])->name('course.publish.cancel');
+    Route::post('/course/{courseSlug}/publish/approve', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'approve'])->name('course.publish.approve');
+    Route::post('/course/{courseSlug}/publish/reject', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'reject'])->name('course.publish.reject');
+    Route::post('/course/{courseSlug}/publish/unpublish', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'unpublish'])->name('course.publish.unpublish');
+    Route::post('/course/{courseSlug}/publish/history', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'history'])->name('course.publish.history');
+    Route::post('/course/delete-requests', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'deleteIndex'])->name('course.delete-requests');
+    Route::post('/course/{courseSlug}/delete/request', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'requestDelete'])->name('course.delete.request');
+    Route::post('/course/{courseSlug}/delete/cancel', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'cancelDelete'])->name('course.delete.cancel');
+    Route::post('/course/{courseSlug}/delete/approve', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'approveDelete'])->name('course.delete.approve');
+    Route::post('/course/{courseSlug}/delete/reject', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'rejectDelete'])->name('course.delete.reject');
+    Route::post('/course/{courseSlug}/delete/history', [\App\Http\Controllers\Api\Admin\Course\CoursePublishController::class, 'deleteHistory'])->name('course.delete.history');
+    Route::post('/course/episode-publish-requests', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'index'])->name('course.episode-publish-requests');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/request', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'requestPublish'])->name('course.episode.publish.request');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/cancel', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'cancel'])->name('course.episode.publish.cancel');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/approve', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'approve'])->name('course.episode.publish.approve');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/reject', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'reject'])->name('course.episode.publish.reject');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/unpublish', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'unpublish'])->name('course.episode.publish.unpublish');
+    Route::post('/course/{courseSlug}/episode/{episodeSlug}/publish/history', [\App\Http\Controllers\Api\Admin\Course\EpisodePublishController::class, 'history'])->name('course.episode.publish.history');
     Route::post('/course/create', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'store'])->name('course.create');
     Route::post('/course/edit', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'edit'])->name('course.edit');
     Route::post('/course/update', [\App\Http\Controllers\Api\Admin\Course\CourseController::class, 'update'])->name('course.update');

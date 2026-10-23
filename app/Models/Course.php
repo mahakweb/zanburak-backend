@@ -40,6 +40,8 @@ class Course extends Model implements Likeable
         'allows_installment',
         'has_money_back_guarantee',
         'publish',
+        'publish_status',
+        'delete_status',
         'status_id',
         'level_id',
         'type',
@@ -70,6 +72,7 @@ class Course extends Model implements Likeable
             'attachs',
             'ratings',
             'certificates',
+            'publishReviews',
         ];
     }
 
@@ -336,10 +339,20 @@ class Course extends Model implements Likeable
             return $query;
         }
         if ($publish === 'published') {
-            return $query->where('publish', 1);
+            return $query->where('publish', 1)->where('publish_status', 'published');
         }
         if ($publish === 'draft') {
-            return $query->where('publish', 0);
+            return $query->where('publish', 0)->where(function ($q) {
+                $q->where('publish_status', 'draft')->orWhereNull('publish_status');
+            });
+        }
+        if (in_array($publish, ['pending', 'rejected'], true)) {
+            return $query->where('publish_status', $publish);
+        }
+        if ($publish === 'unpublished') {
+            return $query->where(function ($q) {
+                $q->where('publish', 0)->orWhere('publish_status', '!=', 'published');
+            });
         }
 
         // return $query->where('publish', $publish);
@@ -373,6 +386,27 @@ class Course extends Model implements Likeable
     public function teacher()
     {
         return $this->belongsTo(User::class, 'teacher_id');
+    }
+
+    public function publishReviews()
+    {
+        return $this->hasMany(CoursePublishReview::class);
+    }
+
+    public function latestPublishReview()
+    {
+        return $this->hasOne(CoursePublishReview::class)->ofMany(
+            ['id' => 'max'],
+            fn ($query) => $query->whereIn('action', CoursePublishReview::PUBLISH_ACTIONS)
+        );
+    }
+
+    public function latestDeleteReview()
+    {
+        return $this->hasOne(CoursePublishReview::class)->ofMany(
+            ['id' => 'max'],
+            fn ($query) => $query->whereIn('action', CoursePublishReview::DELETE_ACTIONS)
+        );
     }
 
     public function users()

@@ -2934,7 +2934,7 @@ class MessengerService
      * events are write-behind via Redis when the hot path is active, otherwise
      * persisted inline for reconnect replay. Typing/presence skip persistence.
      */
-    public function emitEvent(int $userId, ?int $conversationId, string $type, array $payload = [], bool $persist = true): void
+    public function emitEvent(int $userId, ?int $conversationId, string $type, array $payload = [], bool $persist = true): bool
     {
         if ($persist) {
             if ($this->outbox->isActive()) {
@@ -2961,8 +2961,12 @@ class MessengerService
             try {
                 // Ephemeral id=0 ⇒ frontend applies immediately (see handleStreamEvent).
                 broadcast(new MessengerBroadcast($userId, $type, $payload, 0));
+
+                return true;
             } catch (\Throwable $e) {
                 Log::warning('Messenger broadcast failed: '.$e->getMessage());
+
+                return false;
             }
         };
 
@@ -2970,9 +2974,11 @@ class MessengerService
         // rows. Outside a transaction (hot path / post-commit notify), push now.
         if (DB::transactionLevel() > 0) {
             DB::afterCommit($broadcast);
-        } else {
-            $broadcast();
+
+            return true;
         }
+
+        return $broadcast();
     }
 
     public function getEventsSince(
@@ -3572,8 +3578,28 @@ class MessengerService
     /**
      * Push profile field changes to every peer that shares a conversation with
      * this user (and the user's other devices) so avatars / names update live.
+     *
+     * Fan-out is ShouldBroadcastNow to Reverb. Doing it inline can hang the
+     * HTTP request (and the browser then aborts it as cancelled) when Reverb
+     * is slow or unreachable. Always run after the client already got 200.
      */
     public function broadcastUserProfileUpdated(User $user): void
+    {
+        $userId = (int) $user->id;
+
+        dispatch(function () use ($userId) {
+            try {
+                $fresh = User::query()->with('messengerSettings')->find($userId);
+                if ($fresh) {
+                    $this->broadcastUserProfileUpdatedNow($fresh);
+                }
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        })->afterResponse();
+    }
+
+    protected function broadcastUserProfileUpdatedNow(User $user): void
     {
         $user->loadMissing('messengerSettings');
 
@@ -3610,7 +3636,13 @@ class MessengerService
                     : ($viewer ? $this->privacy->visibleOnline($user, $viewer) : false),
             ];
 
-            $this->emitEvent((int) $peerId, null, 'user.updated', $payload, false);
+            if (! $this->emitEvent((int) $peerId, null, 'user.updated', $payload, false)) {
+                Log::warning('Stopped profile fan-out after broadcast failure', [
+                    'user_id' => (int) $user->id,
+                    'failed_peer_id' => (int) $peerId,
+                ]);
+                break;
+            }
         }
     }
 

@@ -129,21 +129,23 @@ class PathController extends Controller
     public function edit(Request $request, Path $path)
     {
         $path->load([
-            'courses:id,title,english_title,slug',
-            'prerequisites:id,title,slug',
-            'nextSteps:id,title,slug',
-            'corequisites:id,title,slug',
+            'courses:id,title,english_title,slug,poster,type,price,publish,status_id,level_id',
+            'courses.status:id,title',
+            'courses.level:id,title',
+            'prerequisites:id,title,english_title,slug,icon,status',
+            'nextSteps:id,title,english_title,slug,icon,status',
+            'corequisites:id,title,english_title,slug,icon,status',
+            'prerequisiteFor:id,title,english_title,slug,icon,status',
+            'previousSteps:id,title,english_title,slug,icon,status',
             'automationRules',
-            'videos' // ensure relation exists on Path model
-        ]);
+            'videos',
+        ])->loadCount(['comments', 'views', 'courses', 'prerequisites', 'nextSteps', 'corequisites', 'reports']);
 
-        // Build trailer like course: prefer raw video from videos relation
         $rawTrailer = $path->videos ? $path->videos->where('type', 'raw')->first() : null;
         $trailerUrl = null;
         $trailerStatus = null;
         $trailerVideoId = null;
         if ($rawTrailer) {
-            // Use disk URL if available, fallback to stored path
             $diskUrl = config("filesystems.disks.{$rawTrailer->disk}.url");
             if (!empty($diskUrl)) {
                 $trailerUrl = rtrim($diskUrl, '/') . '/' . ltrim($rawTrailer->path, '/');
@@ -153,9 +155,19 @@ class PathController extends Controller
             $trailerStatus = $rawTrailer->status ?? 'uploaded';
             $trailerVideoId = $rawTrailer->id;
         } else {
-            // Backward compatibility
             $trailerUrl = $path->trailer;
         }
+
+        $mapRelatedPath = static function (Path $item) {
+            return [
+                'id' => $item->id,
+                'title' => $item->title,
+                'english_title' => $item->english_title,
+                'slug' => $item->slug,
+                'icon' => $item->icon,
+                'status' => (bool) $item->status,
+            ];
+        };
 
         return response()->json([
             'message' => 'Success',
@@ -175,21 +187,52 @@ class PathController extends Controller
                 'status' => (bool) $path->status,
                 'allows_installment' => (bool) $path->allows_installment,
                 'slug' => $path->slug,
-                // associations
-                'courses' => $path->courses->map(fn($c) => ['id' => $c->id, 'title' => $c->title, 'slug' => $c->slug])->values(),
-                'prerequisites' => $path->prerequisites->map(fn($p) => ['id' => $p->id, 'title' => $p->title, 'slug' => $p->slug])->values(),
-                'next_steps' => $path->nextSteps->map(fn($n) => ['id' => $n->id, 'title' => $n->title, 'slug' => $n->slug])->values(),
-                'corequisites' => $path->corequisites->map(fn($n) => ['id' => $n->id, 'title' => $n->title, 'slug' => $n->slug])->values(),
-                // assignment rules
+                'created_at' => $path->created_at,
+                'updated_at' => $path->updated_at,
+                'comments_count' => (int) ($path->comments_count ?? 0),
+                'views_count' => (int) ($path->views_count ?? 0),
+                'reports_count' => (int) ($path->reports_count ?? 0),
+                'courses_count' => (int) ($path->courses_count ?? $path->courses->count()),
+                'prerequisites_count' => (int) ($path->prerequisites_count ?? $path->prerequisites->count()),
+                'next_steps_count' => (int) ($path->next_steps_count ?? $path->nextSteps->count()),
+                'corequisites_count' => (int) ($path->corequisites_count ?? $path->corequisites->count()),
+                'courses' => $path->courses->map(fn ($c) => [
+                    'id' => $c->id,
+                    'title' => $c->title,
+                    'english_title' => $c->english_title,
+                    'slug' => $c->slug,
+                    'poster' => $c->poster,
+                    'type' => $c->type,
+                    'price' => $c->price,
+                    'publish' => (bool) $c->publish,
+                    'status_title' => $c->status?->title,
+                    'level_title' => $c->level?->title,
+                ])->values(),
+                'prerequisites' => $path->prerequisites->map($mapRelatedPath)->values(),
+                'next_steps' => $path->nextSteps->map($mapRelatedPath)->values(),
+                'corequisites' => $path->corequisites->map($mapRelatedPath)->values(),
+                'prerequisite_for' => $path->prerequisiteFor->map($mapRelatedPath)->values(),
+                'previous_steps' => $path->previousSteps->map($mapRelatedPath)->values(),
+                'videos' => $path->videos->map(fn ($video) => [
+                    'id' => $video->id,
+                    'type' => $video->type,
+                    'status' => $video->status,
+                    'progress' => $video->progress,
+                    'quality' => $video->quality,
+                    'duration' => $video->duration,
+                    'disk' => $video->disk,
+                ])->values(),
                 'assignment_type' => $path->automationRules()->exists() ? 'automatic' : 'manual',
                 'match_type' => optional($path->automationRules()->first())->match_type,
-                'rules' => $path->automationRules->map(function($r){ return [
-                    'target' => $r->target,
-                    'field' => $r->field,
-                    'operator' => $r->operator,
-                    'value' => $r->value,
-                    'match_type' => $r->match_type,
-                ]; })->values(),
+                'rules' => $path->automationRules->map(function ($r) {
+                    return [
+                        'target' => $r->target,
+                        'field' => $r->field,
+                        'operator' => $r->operator,
+                        'value' => $r->value,
+                        'match_type' => $r->match_type,
+                    ];
+                })->values(),
             ],
         ], 200);
     }

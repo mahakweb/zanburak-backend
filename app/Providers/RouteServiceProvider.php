@@ -113,6 +113,22 @@ class RouteServiceProvider extends ServiceProvider
      */
     protected function configureRateLimiting()
     {
+        RateLimiter::for('auth', function (Request $request) {
+            return Limit::perMinute(8)->by($request->ip());
+        });
+
+        RateLimiter::for('auth-otp', function (Request $request) {
+            $identifier = strtolower((string) $request->input('identifier', ''));
+
+            return Limit::perMinute(3)->by($request->ip().'|'.$identifier);
+        });
+
+        RateLimiter::for('uploads', function (Request $request) {
+            $credential = $request->user()?->getAuthIdentifier() ?: $request->ip();
+
+            return Limit::perMinute(10)->by('upload:'.$credential);
+        });
+
         RateLimiter::for('api', function (Request $request) {
             if ($request->is('api/messenger/*')) {
                 return Limit::perMinute(max(1, (int) config('messenger.rate_limits.baseline', 180)))

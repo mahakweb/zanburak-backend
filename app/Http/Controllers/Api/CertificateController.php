@@ -146,7 +146,6 @@ class CertificateController extends Controller
             'time_completed' => $certificate->time_completed,
             'issued_at' => $certificate->issued_at,
             'status' => $certificate->status,
-            'verification_token' => $certificate->verification_token,
             'verify_url' => $this->qr->verificationUrl($serial, $certificate->verification_token),
             'user' => $certificate->user?->only('first_name', 'last_name', 'username', 'profile_pic'),
             'course' => array_merge(

@@ -5,13 +5,10 @@ namespace App\Http\Controllers\Api\Admin\Course;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Concerns\AuthorizesAdminCourses;
 use App\Models\Attach;
-use App\Models\Cart;
 use App\Models\Category;
 use App\Models\Course;
-use App\Models\DiscountEligibility;
 use App\Models\Episode;
 use App\Models\Level;
-use App\Models\Report;
 use App\Models\Status;
 use App\Models\User;
 use App\Models\VideoView;
@@ -24,6 +21,9 @@ use Illuminate\Validation\Rule;
 use App\Services\UploadTokenService;
 use App\Services\ImageWebpService;
 use App\Services\Course\CategoryAssignmentService;
+use App\Services\Course\CourseDeleteService;
+use App\Services\Course\CoursePublishService;
+use App\Services\Course\EpisodePublishService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Ip2location\IP2LocationLaravel\Facade\IP2LocationLaravel;
@@ -43,6 +43,9 @@ class CourseController extends Controller
             'category:id,title,slug,english_title',
             'level:id,title,slug,english_title',
             'status:id,title,slug,english_title',
+            'teacher:id,first_name,last_name,username,profile_pic',
+            'latestPublishReview.actor:id,first_name,last_name,username,profile_pic',
+            'latestDeleteReview.actor:id,first_name,last_name,username,profile_pic',
         ])
         )
             ->publish($request->input('publish'))
@@ -57,14 +60,14 @@ class CourseController extends Controller
         $perPage = $request->input('perPage', 10);
         $courses = $query->paginate($perPage);
 
-        $data = $courses->map(function ($course) {
-            return [
+        $publishService = CoursePublishService::for(auth()->user());
+        $data = $courses->map(function ($course) use ($publishService) {
+            return array_merge([
                 'id' => $course->id,
                 'title' => $course->title,
                 'english_title' => $course->english_title,
                 'slug' => $course->slug,
                 'poster' => $course->poster,
-                'publish' => $course->publish,
                 'type' => $course->type,
                 'allows_installment' => (bool) $course->allows_installment,
                 'description' => $course->description,
@@ -96,7 +99,7 @@ class CourseController extends Controller
                     'slug' => $course->status->slug,
                     'english_title' => $course->status->english_title,
                 ] : null,
-            ];
+            ], $publishService->serializeCourse($course));
         });
 
         return response()->json([
@@ -138,7 +141,7 @@ class CourseController extends Controller
             'english_title' => $course->status->english_title,
         ] : null;
 
-        $response = [
+        $response = array_merge([
             'id' => $course->id,
             'title' => $course->title,
             'english_title' => $course->english_title,
@@ -149,7 +152,6 @@ class CourseController extends Controller
             // 'start_date' => $course->start_date,
             // 'end_date' => $course->end_date,
             'type' => $course->type,
-            'publish' => $course->publish,
             'price' => $course->price,
             'meta_keywords' => $course->meta_keywords,
             'level' => $level,
@@ -166,7 +168,7 @@ class CourseController extends Controller
             'episodesCount' => $course->numberOfAllEpisode(),
             'created_at' => $course->created_at,
             'updated_at' => $course->updated_at,
-        ];
+        ], CoursePublishService::for(auth()->user())->serializeCourse($course, true));
         return response()->json(['message' => 'Success', 'course' => $response], 200);
     }
 
@@ -223,7 +225,8 @@ class CourseController extends Controller
                     ] : null,
                     'id' => $comment->id,
                     'comment' => $comment->comment,
-                    'approved' => $comment->approved,
+                    'approved' => $comment->isApproved(),
+                    'status' => $comment->normalizedStatus(),
                     'created_at' => $comment->created_at,
                     'updated_at' => $comment->updated_at,
                 ];
@@ -404,7 +407,7 @@ class CourseController extends Controller
 
         $perPage = (int) $request->input('perPage', 10);
         $page = (int) $request->input('page', 1);
-        $approved = $request->input('approved', null);
+        $status = $request->input('status', $request->input('approved'));
         $order = strtolower($request->input('order', 'desc'));
 
         if (!in_array($order, ['asc', 'desc'])) {
@@ -412,10 +415,7 @@ class CourseController extends Controller
         }
 
         $query = $course->comments()->where('parent_id', 0);
-
-        if (!is_null($approved)) {
-            $query->where('approved', filter_var($approved, FILTER_VALIDATE_BOOLEAN));
-        }
+        $query->ofModerationStatus($status);
 
         $totalComments = $query->count();
         $lastPage = (int) ceil($totalComments / $perPage);
@@ -429,22 +429,23 @@ class CourseController extends Controller
             ->orderBy('id', $order)
             ->paginate($perPage, ['*'], 'page', $page);
 
-        $data = $paginator->getCollection()->transform(function ($parent) use ($approved, $order) {
-            $descendants = $parent->descendants($approved)
-                ->filter(function ($descendant) use ($approved) {
-                    if (is_null($approved))
+        $statusValue = \App\Models\Comment::normalizeFilter($status);
+        $data = $paginator->getCollection()->transform(function ($parent) use ($statusValue, $order) {
+            $descendants = $parent->descendants(null)
+                ->filter(function ($descendant) use ($statusValue) {
+                    if (is_null($statusValue)) {
                         return true;
-                    return $descendant->approved == $approved;
+                    }
+                    return $descendant->normalizedStatus() === $statusValue;
                 })
                 ->sortBy([
-                    ['created_at', $order] 
+                    ['created_at', $order]
                 ])
                 ->values()
                 ->map(function ($child) {
-                    return [
+                    return array_merge([
                         'id' => $child->id,
                         'comment' => $child->comment,
-                        'approved' => $child->approved,
                         'created_at' => $child->created_at,
                         'user' => [
                             'id' => $child->user->id,
@@ -453,13 +454,12 @@ class CourseController extends Controller
                             'username' => $child->user->username,
                             'profile_pic' => $child->user->profile_pic,
                         ]
-                    ];
+                    ], $child->moderationFields());
                 });
 
-            return [
+            return array_merge([
                 'id' => $parent->id,
                 'comment' => $parent->comment,
-                'approved' => $parent->approved,
                 'created_at' => $parent->created_at,
                 'user' => [
                     'id' => $parent->user->id,
@@ -469,7 +469,7 @@ class CourseController extends Controller
                     'profile_pic' => $parent->user->profile_pic,
                 ],
                 'children' => $descendants
-            ];
+            ], $parent->moderationFields());
         });
 
         $paginator->setCollection($data);
@@ -625,9 +625,10 @@ class CourseController extends Controller
     {
         $this->authorizeCourse($course, 'view');
 
-        $sections = $course->section?->load('episode') ?? collect([]);
+        $publishService = EpisodePublishService::for(auth()->user());
+        $sections = $course->section?->load(['episode.latestPublishReview.actor']) ?? collect([]);
 
-        $sections = $sections->map(function ($section) {
+        $sections = $sections->map(function ($section) use ($publishService) {
             return [
                 'id' => $section->id,
                 'title' => $section->title,
@@ -640,7 +641,9 @@ class CourseController extends Controller
                 'start_date' => $section->start_date,
                 'end_date' => $section->end_date,
                 'status' => $section->status,
-                'episodes' => $section->episode->sortBy('order')->values()->all(),
+                'episodes' => $section->episode->sortBy('order')->values()->map(function ($episode) use ($publishService) {
+                    return array_merge($episode->toArray(), $publishService->serializeEpisode($episode));
+                })->all(),
                 'created_at' => $section->created_at,
                 'updated_at' => $section->updated_at,
             ];
@@ -761,6 +764,11 @@ class CourseController extends Controller
                 $validData['meta_keywords'] = implode(', ', $keywords);
             }
 
+            $publishService = CoursePublishService::for($user);
+            $publishResolution = $publishService->resolveOnCreate((bool) $validData['publish']);
+            $validData['publish'] = $publishResolution['publish'];
+            $validData['publish_status'] = $publishResolution['publish_status'];
+
             $course = $user->addCourse()->create($validData);
             $manualCategoryIds = is_array($request['categories']) ? $request['categories'] : [];
             $this->categoryAssignmentService->syncCourseAutomaticCategories($course, $manualCategoryIds);
@@ -776,53 +784,11 @@ class CourseController extends Controller
                 $course->tag($tag);
             }
 
-            // ارسال اطلاع‌رسانی دوره جدید (اگر publish شده باشد)
-            if ($validData['publish']) {
-                // Fire Mission Course Publishing Event
-                event(new \App\Events\Mission\CoursePublishingEvent($user, $course, now()));
-                // جمع‌آوری کاربران برای اطلاع‌رسانی
-                $userIds = collect();
-                
-                // 1. کاربرانی که دوره‌های مشابه را bookmark کرده‌اند
-                $categoryIds = $course->category()->pluck('categories.id');
-                if ($categoryIds->isNotEmpty()) {
-                    $bookmarkedUsers = \App\Models\User::whereHas('bookmarkableBookmarks', function ($query) use ($categoryIds) {
-                        $query->whereHasMorph('bookmarkable', [\App\Models\Course::class], function ($q) use ($categoryIds) {
-                            $q->whereHas('category', function ($catQuery) use ($categoryIds) {
-                                $catQuery->whereIn('categories.id', $categoryIds);
-                            });
-                        });
-                    })->pluck('id');
-                    $userIds = $userIds->merge($bookmarkedUsers);
-                }
-                
-                // 2. کاربرانی که در دسته‌بندی‌های مشابه دوره خریداری کرده‌اند
-                if ($categoryIds->isNotEmpty()) {
-                    $purchasedUsers = \App\Models\User::whereHas('courses', function ($query) use ($categoryIds) {
-                        $query->whereHas('category', function ($catQuery) use ($categoryIds) {
-                            $catQuery->whereIn('categories.id', $categoryIds);
-                        });
-                    })->pluck('id');
-                    $userIds = $userIds->merge($purchasedUsers);
-                }
-                
-                // حذف تکراری‌ها و صاحب دوره
-                $userIds = $userIds->unique()->reject(fn($id) => $id == $user->id);
-                
-                // ارسال اطلاع‌رسانی به کاربران
-                if ($userIds->isNotEmpty()) {
-                    $users = \App\Models\User::whereIn('id', $userIds->toArray())->get();
-                    foreach ($users as $user) {
-                        // ارسال notification دوره جدید
-                        event(new \App\Events\Course\NewCourse($user, $course));
-                        
-                        // ارسال notification دوره جدید در دسته‌بندی مورد علاقه
-                        foreach ($course->category as $category) {
-                            event(new \App\Events\Course\NewCourseInCategory($user, $course, $category));
-                        }
-                    }
-                }
-            }
+            $publishService->recordCreateTransition(
+                $course,
+                $publishResolution['publish_status'],
+                $publishResolution['requested']
+            );
 
             return response()->json(['message' => "Course created successfully", 'course' => $course], 200);
 
@@ -898,7 +864,7 @@ class CourseController extends Controller
         $attachs = $course->attachs->map(fn ($row) => $this->mapAttachRecord($row))->values();
 
 
-        $response = [
+        $response = array_merge([
             'id' => $course->id,
             'title' => $course->title,
             'english_title' => $course->english_title,
@@ -908,7 +874,6 @@ class CourseController extends Controller
             'description' => $course->description,
             'meta_keywords' => $course->meta_keywords,
             'poster' => $course->poster,
-            'publish' => $course->publish,
             'price' => $course->price,
             'allows_installment' => (bool) $course->allows_installment,
             'has_money_back_guarantee' => $course->has_money_back_guarantee !== false,
@@ -930,7 +895,7 @@ class CourseController extends Controller
                 'id' => $course->certificateTemplate->id,
                 'name' => $course->certificateTemplate->name,
             ] : null,
-        ];
+        ], CoursePublishService::for(auth()->user())->serializeCourse($course, true));
 
         return response()->json([
             'message' => 'Success',
@@ -1017,6 +982,13 @@ class CourseController extends Controller
                 $validData['certificate_enabled'] = false;
                 $validData['certificate_template_id'] = null;
             }
+
+            $publishService = CoursePublishService::for($user);
+            $previousPublishStatus = $course->publish_status ?: ($course->publish ? CoursePublishService::STATUS_PUBLISHED : CoursePublishService::STATUS_DRAFT);
+            $wasPublished = (bool) $course->publish;
+            $publishResolution = $publishService->resolveOnUpdate($course, (bool) $validData['publish']);
+            $validData['publish'] = $publishResolution['publish'];
+            $validData['publish_status'] = $publishResolution['publish_status'];
             
             $course->update($validData);
             $this->categoryAssignmentService->syncCourseAutomaticCategories($course, $validData['categories']);
@@ -1026,10 +998,12 @@ class CourseController extends Controller
             
             $course->retag($validData['tags']);
 
+            $publishService->recordUpdateTransition($course, $previousPublishStatus, $wasPublished);
+
             // ارسال اطلاع‌رسانی به کاربرانی که در دوره ثبت‌نام کرده‌اند
             $enrolledUsers = $course->users;
-            foreach ($enrolledUsers as $user) {
-                event(new \App\Events\Course\CourseUpdated($user, $course));
+            foreach ($enrolledUsers as $enrolledUser) {
+                event(new \App\Events\Course\CourseUpdated($enrolledUser, $course));
             }
 
             return response()->json(['message' => "Course updated successfully", 'course' => $course], 200);
@@ -1238,6 +1212,7 @@ class CourseController extends Controller
 
         $deletedIds = [];
         $skipped = [];
+        $deleteService = CourseDeleteService::for(auth()->user());
 
         foreach ($courses as $course) {
             if (! $this->contentScope()->canCourse($course, 'delete')) {
@@ -1246,35 +1221,14 @@ class CourseController extends Controller
                 continue;
             }
 
+            if (! $deleteService->canDirectDelete($course)) {
+                $skipped[] = $course->title . ' (نیاز به تایید حذف)';
+
+                continue;
+            }
+
             try {
-                DB::transaction(function () use ($course) {
-                    Cart::where('cartable_type', Course::class)
-                        ->where('cartable_id', $course->id)
-                        ->delete();
-
-                    DiscountEligibility::where(function ($query) use ($course) {
-                        $query->where('target_type', 'course')
-                            ->orWhere('target_type', Course::class);
-                    })
-                        ->where('target_id', $course->id)
-                        ->delete();
-
-                    Report::where('reportable_type', Course::class)
-                        ->where('reportable_id', $course->id)
-                        ->delete();
-
-                    DB::table(config('subscribe.subscriptions_table', 'subscriptions'))
-                        ->where('subscribable_type', Course::class)
-                        ->where('subscribable_id', $course->id)
-                        ->delete();
-
-                    $course->paths()->detach();
-                    $course->users()->detach();
-                    $course->category()->detach();
-
-                    $course->delete();
-                });
-
+                $deleteService->destroy($course);
                 $deletedIds[] = $course->id;
             } catch (\Throwable $e) {
                 Log::error('Admin course delete failed', [
@@ -1408,21 +1362,13 @@ class CourseController extends Controller
                                     }
                                 ]);
                                 
-                                if ($filter === 'approved') {
-                                    $childQuery->where('approved', 1);
-                                } elseif ($filter === 'unapproved') {
-                                    $childQuery->where('approved', 0);
-                                }
+                                $childQuery->ofModerationStatus($filter);
                                 
                                 $childQuery->orderBy('created_at', $sortOrder);
                             }
                         ]);
 
-                    if ($filter === 'approved') {
-                        $commentsQuery->where('approved', 1);
-                    } elseif ($filter === 'unapproved') {
-                        $commentsQuery->where('approved', 0);
-                    }
+                    $commentsQuery->ofModerationStatus($filter);
 
                     $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -1434,7 +1380,8 @@ class CourseController extends Controller
                         return [
                             'id' => $comment->id,
                             'comment' => $comment->comment,
-                            'approved' => $comment->approved,
+                            'approved' => $comment->isApproved(),
+                            'status' => $comment->normalizedStatus(),
                             'created_at' => $comment->created_at,
                             'user' => $comment->user ? [
                                 'id' => $comment->user->id,
@@ -1448,7 +1395,8 @@ class CourseController extends Controller
                                 return [
                                     'id' => $reply->id,
                                     'comment' => $reply->comment,
-                                    'approved' => $reply->approved,
+                                    'approved' => $reply->isApproved(),
+                                    'status' => $reply->normalizedStatus(),
                                     'created_at' => $reply->created_at,
                                     'user' => $reply->user ? [
                                         'id' => $reply->user->id,
@@ -1478,11 +1426,7 @@ class CourseController extends Controller
                             }
                         ]);
 
-                    if ($filter === 'approved') {
-                        $commentsQuery->where('approved', 1);
-                    } elseif ($filter === 'unapproved') {
-                        $commentsQuery->where('approved', 0);
-                    }
+                    $commentsQuery->ofModerationStatus($filter);
 
                     $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -1494,7 +1438,8 @@ class CourseController extends Controller
                         $base = [
                             'id' => $comment->id,
                             'comment' => $comment->comment,
-                            'approved' => $comment->approved,
+                            'approved' => $comment->isApproved(),
+                            'status' => $comment->normalizedStatus(),
                             'created_at' => $comment->created_at,
                             'parent_id' => $comment->parent_id,
                             'user' => $comment->user ? [
@@ -1513,7 +1458,8 @@ class CourseController extends Controller
                             $base['parent'] = [
                                 'id' => $comment->parent->id,
                                 'comment' => $comment->parent->comment,
-                                'approved' => $comment->parent->approved,
+                                'approved' => $comment->parent->isApproved(),
+                                'status' => $comment->parent->normalizedStatus(),
                                 'created_at' => $comment->parent->created_at,
                                 'user' => $comment->parent->user ? [
                                     'id' => $comment->parent->user->id,

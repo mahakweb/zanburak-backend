@@ -3,19 +3,42 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
 use App\Models\Course;
 use App\Models\Episode;
+use App\Services\Course\CourseAvailabilityService;
+use App\Support\HlsMedia;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use ProtoneMedia\LaravelFFMpeg\Support\FFMpeg;
 
 class VideoController extends Controller
 {
+    public function episodeVideo(Episode $episode)
+    {
+        $episode->loadMissing('section.course');
+        $course = $episode->section?->course;
+        if (! $course || ! $course->publish || ! $episode->publish) {
+            return response()->json(['message' => 'Not found'], 404);
+        }
 
-    public function episodeVideo(Episode $episode){
+        $user = auth('sanctum')->user() ?: auth('api')->user();
+        $availability = app(CourseAvailabilityService::class);
+        $playBlock = $availability->assertEpisodeViewable($episode, $user);
+        if ($playBlock) {
+            return response()->json([
+                'error' => $playBlock['error'],
+                'code' => $playBlock['code'],
+                'message' => $playBlock['message'],
+                'available_at' => $playBlock['available_at'],
+            ], 403);
+        }
+
+        if (! $availability->userCanWatchEpisodeContent($user, $episode)) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
         $stream = $episode->videos()->where('type', 'stream')->first();
-        if (!$stream || empty($stream->path)) {
+        if (! $stream || empty($stream->path)) {
             return response()->json(['message' => 'Stream not ready'], 404);
         }
 
@@ -25,29 +48,43 @@ class VideoController extends Controller
         return redirect(URL::temporarySignedRoute(
             'api.video-playlist',
             now()->addMinutes(60),
-            ['path' => ltrim($path, '/'), 'disk' => $disk]
+            ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
         ));
     }
 
-    public function courseVideo(Course $course){
-        // Prefer trailer record from videos table if it's an HLS master playlist
-        $trailer = $course->videos()->where('type', 'trailer')->first();
-
-        if ($trailer && str_contains($trailer->path, '.m3u8')) {
-            $path = parse_url($trailer->path, PHP_URL_PATH);
-            $disk = $trailer->disk;
-            return redirect(URL::temporarySignedRoute('api.video-playlist', now()->addMinutes(20), ['path' => $path, 'disk' => $disk]));
+    public function courseVideo(Course $course)
+    {
+        if (! $course->publish) {
+            return response()->json(['message' => 'Not found'], 404);
         }
 
-        // Backward compatibility: fall back to course->trailer value if it already points to HLS
-        $path = parse_url($course->trailer, PHP_URL_PATH);
+        $trailer = $course->videos()->where('type', 'trailer')->first();
+
+        if ($trailer && str_contains((string) $trailer->path, '.m3u8')) {
+            $path = parse_url($trailer->path, PHP_URL_PATH);
+            $disk = $trailer->disk;
+
+            return redirect(URL::temporarySignedRoute(
+                'api.video-playlist',
+                now()->addMinutes(20),
+                ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
+            ));
+        }
+
+        $path = parse_url((string) $course->trailer, PHP_URL_PATH);
         $disk = $course->disk;
-        return redirect(URL::temporarySignedRoute('api.video-playlist', now()->addMinutes(20), ['path' => $path, 'disk' => $disk]));
+
+        return redirect(URL::temporarySignedRoute(
+            'api.video-playlist',
+            now()->addMinutes(20),
+            ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
+        ));
     }
 
-    public function videoKey(){
-        $disk = request()->disk ?: 'static';
-        $path = (string) request()->path;
+    public function videoKey()
+    {
+        $disk = HlsMedia::assertSafeDisk(request()->disk);
+        $path = HlsMedia::assertSafePath(request()->path);
         $storage = Storage::disk($disk);
 
         try {
@@ -56,13 +93,13 @@ class VideoController extends Controller
             $content = null;
         }
 
-        // Encoder may store keys next to the playlist OR under keys/.
         if ($content === null) {
             if (str_contains($path, '/keys/')) {
                 $alt = str_replace('/keys/', '/', $path);
             } else {
                 $alt = preg_replace('#/([^/]+)$#', '/keys/$1', $path) ?: $path;
             }
+            $alt = HlsMedia::assertSafePath($alt);
             try {
                 $content = $storage->get($alt);
                 $path = $alt;
@@ -78,24 +115,24 @@ class VideoController extends Controller
         ]);
     }
 
-    public function videoM3u8(){
-        $disk = request()->disk ?: 'static';
-        $path = (string) request()->path;
+    public function videoM3u8()
+    {
+        $disk = HlsMedia::assertSafeDisk(request()->disk);
+        $path = HlsMedia::assertSafePath(request()->path);
         $content = Storage::disk($disk)->get($path);
         $isSegment = str_ends_with(strtolower($path), '.ts');
 
         return response($content, 200, [
             'Content-Type' => $isSegment ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
-            // Segments are immutable; playlists can be cached briefly.
             'Cache-Control' => $isSegment ? 'private, max-age=86400, immutable' : 'private, max-age=30',
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }
 
-
-    public function videoPlaylist(){
-        $disk = request()->disk ?: 'static';
-        $playlistPath = ltrim((string) request()->path, '/');
+    public function videoPlaylist()
+    {
+        $disk = HlsMedia::assertSafeDisk(request()->disk);
+        $playlistPath = HlsMedia::assertSafePath(request()->path);
         $baseDir = rtrim(str_replace('\\', '/', dirname($playlistPath)), '/');
         if ($baseDir === '.' || $baseDir === '') {
             $baseDir = '';
@@ -103,30 +140,29 @@ class VideoController extends Controller
             $baseDir .= '/';
         }
 
-        // Avoid FTP exists() probes in resolvers — they add seconds of latency per key/segment.
         return FFMpeg::dynamicHLSPlaylist()
-        ->fromDisk($disk)
-        ->open($playlistPath)
-        ->setKeyUrlResolver(function ($key) use ($disk, $baseDir) {
-            $key = basename(ltrim(str_replace('\\', '/', (string) $key), '/'));
-            $path = $baseDir . 'keys/' . $key;
+            ->fromDisk($disk)
+            ->open($playlistPath)
+            ->setKeyUrlResolver(function ($key) use ($disk, $baseDir) {
+                $key = basename(ltrim(str_replace('\\', '/', (string) $key), '/'));
+                $path = HlsMedia::assertSafePath($baseDir.'keys/'.$key);
 
-            return URL::temporarySignedRoute('api.video-key', now()->addMinutes(60), [
-                'path' => $path,
-                'disk' => $disk,
-            ]);
-        })
-        ->setMediaUrlResolver(function ($mediaFilename) use ($disk, $baseDir) {
-            return URL::temporarySignedRoute('api.video-m3u8', now()->addMinutes(60), [
-                'path' => $baseDir . ltrim((string) $mediaFilename, '/'),
-                'disk' => $disk,
-            ]);
-        })
-        ->setPlaylistUrlResolver(function ($playlistFilename) use ($disk, $baseDir) {
-            return URL::temporarySignedRoute('api.video-playlist', now()->addMinutes(60), [
-                'path' => $baseDir . ltrim((string) $playlistFilename, '/'),
-                'disk' => $disk,
-            ]);
-        });
+                return URL::temporarySignedRoute('api.video-key', now()->addMinutes(60), [
+                    'path' => $path,
+                    'disk' => $disk,
+                ]);
+            })
+            ->setMediaUrlResolver(function ($mediaFilename) use ($disk, $baseDir) {
+                return URL::temporarySignedRoute('api.video-m3u8', now()->addMinutes(60), [
+                    'path' => HlsMedia::assertSafePath($baseDir.ltrim((string) $mediaFilename, '/')),
+                    'disk' => $disk,
+                ]);
+            })
+            ->setPlaylistUrlResolver(function ($playlistFilename) use ($disk, $baseDir) {
+                return URL::temporarySignedRoute('api.video-playlist', now()->addMinutes(60), [
+                    'path' => HlsMedia::assertSafePath($baseDir.ltrim((string) $playlistFilename, '/')),
+                    'disk' => $disk,
+                ]);
+            });
     }
 }

@@ -13,6 +13,7 @@ class Report extends Model
         'reportable_id',
         'reportable_type',
         'report',
+        'description',
         'status'
     ];
 

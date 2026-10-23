@@ -96,8 +96,8 @@ class DashboardController extends Controller
 
         $commentsDaily = $labelDates->map(fn ($date) => (int) ($commentsDailyRaw[$date] ?? 0));
         $totalComments = (int) $this->scopedCommentsQuery()->count();
-        $approvedComments = (int) $this->scopedCommentsQuery()->where('approved', 1)->count();
-        $unapprovedComments = (int) $this->scopedCommentsQuery()->where('approved', 0)->count();
+        $approvedComments = (int) $this->scopedCommentsQuery()->where('status', Comment::STATUS_APPROVED)->count();
+        $unapprovedComments = (int) $this->scopedCommentsQuery()->where('status', Comment::STATUS_PENDING)->count();
         $commentsInPeriod = $commentsDaily->sum();
 
         // Courses
@@ -188,7 +188,7 @@ class DashboardController extends Controller
             ->whereBetween('created_at', [$start, $end])
             ->latest('id')
             ->take(8)
-            ->get(['id', 'user_id', 'comment', 'approved', 'created_at']);
+            ->get(['id', 'user_id', 'comment', 'approved', 'status', 'created_at']);
 
         // Paying users (unique) in period
         $uniquePayingUsers = $this->scopedPaymentsQuery()
@@ -874,7 +874,7 @@ class DashboardController extends Controller
                     'comments_per_100_views' => $commentsPer100Views,
                 ],
                 'moderation' => [
-                    'unapproved_comments' => (int) $scope->applyToComments(Comment::query()->where('approved', 0))->count(),
+                    'unapproved_comments' => (int) $scope->applyToComments(Comment::query()->where('status', Comment::STATUS_PENDING))->count(),
                 ],
                 'top_viewed' => $topViewed,
             ],
@@ -988,7 +988,7 @@ class DashboardController extends Controller
     public function unapprovedCommentsCount()
     {
         $count = $this->contentScope()->applyToComments(
-            Comment::where('approved', 0)
+            Comment::where('status', Comment::STATUS_PENDING)
         )->count();
         
         return response()->json([

@@ -15,10 +15,15 @@ class ReportController extends Controller
         }
 
 
+        if (is_string($request->input('description'))) {
+            $request->merge(['description' => trim($request->input('description'))]);
+        }
+
         $validData = Validator::make($request->all(), [
             'reportable_id' => ['required'],
             'reportable_type' => ['required'],
-            'report' => ['required']
+            'report' => ['required', 'in:spam,offensive-writing,violation-of-rules,other'],
+            'description' => ['nullable', 'string', 'max:256', 'required_if:report,other'],
         ]);
         if( ! $validData->passes() ){
             return response()->json(['message' => 'Error!', 'errors' => $validData->errors()->toArray()], 422);
@@ -34,8 +39,14 @@ class ReportController extends Controller
 
             if($obj = $model::find($request->input('reportable_id'))){
                 // Store full class name for proper polymorphic relation
+                $reason = $request->input('report');
+                $description = $reason === 'other'
+                    ? trim((string) $request->input('description'))
+                    : null;
+
                 $report = $user->reports()->create([
-                    'report' => $request->input('report'),
+                    'report' => $reason,
+                    'description' => $description ?: null,
                     'reportable_id' => $request->input('reportable_id'),
                     'reportable_type' => $className, // Store full class name
                 ]);

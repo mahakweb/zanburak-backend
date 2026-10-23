@@ -27,6 +27,7 @@ class Episode extends Model implements Likeable
         'lock',
         'publish_date',
         'publish',
+        'publish_status',
     ];
 
     protected $casts = [
@@ -36,7 +37,7 @@ class Episode extends Model implements Likeable
 
     public function getCascadeRelations(): array
     {
-        return ['videos', 'comments', 'views', 'likes', 'bookmarkableBookmarks', 'attachs'];
+        return ['videos', 'comments', 'views', 'likes', 'bookmarkableBookmarks', 'attachs', 'publishReviews'];
     }
 
     public function likes(): MorphMany
@@ -111,6 +112,16 @@ class Episode extends Model implements Likeable
     public function section()
     {
         return $this->belongsTo(Section::class);
+    }
+
+    public function publishReviews()
+    {
+        return $this->hasMany(EpisodePublishReview::class);
+    }
+
+    public function latestPublishReview()
+    {
+        return $this->hasOne(EpisodePublishReview::class)->latestOfMany();
     }
 
 

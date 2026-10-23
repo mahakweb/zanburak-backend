@@ -103,8 +103,71 @@ class ContentScope
                 'own' => ['courses.delete.own'],
             ],
             'publish' => [
-                'any' => ['courses.publish.any', 'courses.publish', 'courses.unpublish', 'courses.unpublish.any'],
-                'own' => ['courses.publish.own', 'courses.unpublish.own'],
+                'any' => [
+                    'courses.publish.any',
+                    'courses.publish',
+                    'courses.publish.approve.any',
+                    'courses.publish.approve',
+                    'courses.unpublish',
+                    'courses.unpublish.any',
+                ],
+                'own' => [
+                    'courses.publish.own',
+                    'courses.publish.approve.own',
+                    'courses.unpublish.own',
+                ],
+            ],
+            'request_publish' => [
+                'any' => ['courses.publish.request.any', 'courses.publish.request'],
+                'own' => ['courses.publish.request.own'],
+            ],
+            'approve_publish' => [
+                'any' => [
+                    'courses.publish.approve.any',
+                    'courses.publish.approve',
+                    'courses.publish.any',
+                    'courses.publish',
+                ],
+                'own' => ['courses.publish.approve.own'],
+            ],
+            'reject_publish' => [
+                'any' => [
+                    'courses.publish.reject.any',
+                    'courses.publish.reject',
+                    'courses.publish.approve.any',
+                    'courses.publish.approve',
+                    'courses.publish.any',
+                ],
+                'own' => ['courses.publish.reject.own', 'courses.publish.approve.own'],
+            ],
+            'review_publish' => [
+                'any' => [
+                    'courses.publish.review.any',
+                    'courses.publish.review',
+                    'courses.publish.approve.any',
+                    'courses.publish.approve',
+                    'courses.publish.reject.any',
+                    'courses.publish.any',
+                ],
+                'own' => [
+                    'courses.publish.review.own',
+                    'courses.publish.request.own',
+                    'courses.publish.approve.own',
+                ],
+            ],
+            'manage_publish_queue' => [
+                'any' => [
+                    'courses.publish.review.any',
+                    'courses.publish.review',
+                    'courses.publish.approve.any',
+                    'courses.publish.approve',
+                    'courses.publish.reject.any',
+                    'courses.publish.reject',
+                ],
+                'own' => [
+                    'courses.publish.approve.own',
+                    'courses.publish.reject.own',
+                ],
             ],
             'assign_user' => [
                 'any' => ['courses.assign_user.any', 'courses.assign_user'],
@@ -316,6 +379,11 @@ class ContentScope
     public static function for(User $user): self
     {
         return new self($user);
+    }
+
+    public function userId(): ?int
+    {
+        return $this->user->id ? (int) $this->user->id : null;
     }
 
     public function viewScope(string $domain): string

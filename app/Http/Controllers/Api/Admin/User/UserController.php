@@ -571,20 +571,24 @@ class UserController extends Controller
 
     public function toggleSuperUser(Request $request, $username)
     {
-        $loginUser = auth('api')->user();
-        // $validator = Validator::make($request->all(), [
-        //     'is_superuser' => ['required', 'boolean'],
-        // ]);
+        $loginUser = $request->user() ?: auth('api')->user();
+        if (! $loginUser || ! $loginUser->isSuperUser()) {
+            return response()->json(['message' => 'Forbidden'], 403);
+        }
 
-        // if (!$validator->passes()) {
-        //     return response()->json(['message' => 'Validation error!', 'errors' => $validator->errors()->toArray()], 422);
-        // } else {
-        //     $validatedData = $validator->validated();
-        $username->is_superuser = !$username->is_superuser;
+        if ((int) $loginUser->id === (int) $username->id) {
+            return response()->json(['message' => 'You cannot change your own superuser status.'], 403);
+        }
+
+        $username->is_superuser = ! $username->is_superuser;
+
+        if (! $username->is_superuser && User::query()->where('is_superuser', true)->where('id', '!=', $username->id)->doesntExist()) {
+            return response()->json(['message' => 'The last superuser cannot be removed.'], 422);
+        }
+
         $username->save();
-        return response()->json(['message' => 'Success', 'is_superuser' => $username->is_superuser]);
-        // }
 
+        return response()->json(['message' => 'Success', 'is_superuser' => $username->is_superuser]);
     }
 
     public function create(Request $request)
@@ -636,9 +640,11 @@ class UserController extends Controller
                 'active' => $validatedData['status'] === 'active',
                 'profile_pic' => $validatedData['profile_pic'] ?? null,
                 'cover_pic' => $validatedData['cover_pic'] ?? null,
+            ]);
+            $user->forceFill([
                 'is_staff' => false,
                 'is_superuser' => false,
-            ]);
+            ])->save();
 
             // Create user info
             $user->info()->create([
@@ -1218,12 +1224,7 @@ class UserController extends Controller
         $sort = $request->input('sort', 'newest'); // newest | oldest
         $sortOrder = $sort === 'oldest' ? 'asc' : 'desc';
 
-        $status = $request->input('status', 'all'); // all | published | unpublished
-        $statusFilter = match ($status) {
-            'published' => 1,
-            'unpublished' => 0,
-            default => null,
-        };
+        $status = $request->input('status', 'all'); // all | pending | approved | rejected | published | unpublished
 
         $viewMode = $request->input('viewMode', 'table'); // table | grid
         $withChildren = $request->input('with') === 'children' || $viewMode === 'grid';
@@ -1242,9 +1243,7 @@ class UserController extends Controller
                 $commentsQuery->where('commentable_type', $commentable_type);
             }
 
-            if (!is_null($statusFilter)) {
-                $commentsQuery->where('approved', $statusFilter);
-            }
+            $commentsQuery->ofModerationStatus($status);
 
             $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -1257,14 +1256,15 @@ class UserController extends Controller
                 ->take($commentsPerPage)
                 ->get();
 
-            $result = $paginatedComments->map(function (Comment $item) use ($statusFilter, $sortOrder, $username) {
+            $result = $paginatedComments->map(function (Comment $item) use ($status, $sortOrder, $username) {
                 $commentable = $item->commentable;
                 $commentable_type = $item->commentable_type;
 
                 $base = [
                     'id' => $item->id,
                     'comment' => $item->comment,
-                    'approved' => $item->approved,
+                    'approved' => $item->isApproved(),
+                    'status' => $item->normalizedStatus(),
                     'created_at' => $item->created_at,
                     'updated_at' => $item->updated_at,
                     'parent_id' => $item->parent_id,
@@ -1273,10 +1273,8 @@ class UserController extends Controller
 
                 // Load children - only from this user
                 $childrenQuery = $item->childs()
-                    ->where('user_id', $username->id);
-                if (!is_null($statusFilter)) {
-                    $childrenQuery->where('approved', $statusFilter);
-                }
+                    ->where('user_id', $username->id)
+                    ->ofModerationStatus($status);
                 $children = $childrenQuery->orderBy('created_at', $sortOrder)
                     ->with(['user'])
                     ->get();
@@ -1285,7 +1283,8 @@ class UserController extends Controller
                     return [
                         'id' => $child->id,
                         'comment' => $child->comment,
-                        'approved' => $child->approved,
+                        'approved' => $child->isApproved(),
+                        'status' => $child->normalizedStatus(),
                         'created_at' => $child->created_at,
                         'updated_at' => $child->updated_at,
                         'parent_id' => $child->parent_id,
@@ -1346,9 +1345,7 @@ class UserController extends Controller
                 $commentsQuery->where('commentable_type', $commentable_type);
             }
 
-            if (!is_null($statusFilter)) {
-                $commentsQuery->where('approved', $statusFilter);
-            }
+            $commentsQuery->ofModerationStatus($status);
 
             $commentsQuery->orderBy('created_at', $sortOrder);
 
@@ -1368,7 +1365,8 @@ class UserController extends Controller
                 $base = [
                     'id' => $item->id,
                     'comment' => $item->comment,
-                    'approved' => $item->approved,
+                    'approved' => $item->isApproved(),
+                    'status' => $item->normalizedStatus(),
                     'created_at' => $item->created_at,
                     'updated_at' => $item->updated_at,
                     'parent_id' => $item->parent_id,
@@ -1381,7 +1379,8 @@ class UserController extends Controller
                     $base['parent'] = [
                         'id' => $item->parent->id,
                         'comment' => $item->parent->comment,
-                        'approved' => $item->parent->approved,
+                        'approved' => $item->parent->isApproved(),
+                        'status' => $item->parent->normalizedStatus(),
                         'created_at' => $item->parent->created_at,
                         'user' => $item->parent->user
                             ? $item->parent->user->only('id', 'first_name', 'last_name', 'username', 'profile_pic')

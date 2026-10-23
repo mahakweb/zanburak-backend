@@ -105,6 +105,12 @@ class RoutePermissionsSeeder extends Seeder
         $paymentsDelete = ['payments.delete', 'payments.delete.own', 'payments.delete.any'];
         $paymentsUpdateStatus = ['payments.update_status', 'payments.update_status.own', 'payments.update_status.any'];
         $coursesDelete = ['courses.delete', 'courses.delete.own', 'courses.delete.any'];
+        $coursesPublishRequest = ['courses.publish.request', 'courses.publish.request.own', 'courses.publish.request.any'];
+        $coursesPublishApprove = ['courses.publish.approve', 'courses.publish.approve.own', 'courses.publish.approve.any', 'courses.publish', 'courses.publish.any'];
+        $coursesPublishReject = ['courses.publish.reject', 'courses.publish.reject.own', 'courses.publish.reject.any', 'courses.publish.approve', 'courses.publish.approve.any'];
+        $coursesPublishReview = ['courses.publish.review', 'courses.publish.review.own', 'courses.publish.review.any', 'courses.publish.approve', 'courses.publish.approve.any', 'courses.publish.reject', 'courses.publish.reject.any'];
+        $coursesPublishQueue = ['courses.publish.review', 'courses.publish.review.any', 'courses.publish.approve', 'courses.publish.approve.any', 'courses.publish.reject', 'courses.publish.reject.any'];
+        $coursesUnpublish = ['courses.publish.approve', 'courses.publish.approve.own', 'courses.publish.approve.any', 'courses.publish', 'courses.publish.any'];
         $coursesAssign = ['courses.assign_user', 'courses.assign_user.own', 'courses.assign_user.any'];
         $coursesReorder = ['courses.reorder_episodes', 'courses.reorder_episodes.own', 'courses.reorder_episodes.any'];
         $episodesCreate = ['episodes.create', 'episodes.create.own', 'episodes.create.any'];
@@ -430,6 +436,24 @@ class RoutePermissionsSeeder extends Seeder
         $assign(['api.admin.course.create', 'api.admin.course.layouts.init'], ['courses.create']);
         $assign(['api.admin.course.edit', 'api.admin.course.update'], $coursesUpdate);
         $assign('api.admin.course.delete', $coursesDelete);
+        $assign(['api.admin.course.publish-requests', 'api.admin.course.publish-requests.count', 'api.admin.course.delete-requests', 'api.admin.course.episode-publish-requests'], $coursesPublishQueue);
+        $assign('api.admin.course.publish.request', $coursesPublishRequest);
+        $assign('api.admin.course.publish.cancel', $coursesPublishRequest);
+        $assign('api.admin.course.publish.approve', $coursesPublishApprove);
+        $assign('api.admin.course.publish.reject', $coursesPublishReject);
+        $assign('api.admin.course.publish.unpublish', $coursesUnpublish);
+        $assign('api.admin.course.publish.history', array_merge($coursesView, $coursesPublishReview, $coursesPublishRequest));
+        $assign('api.admin.course.delete.request', array_merge($coursesDelete, $coursesPublishRequest));
+        $assign('api.admin.course.delete.cancel', array_merge($coursesDelete, $coursesPublishRequest));
+        $assign('api.admin.course.delete.approve', $coursesPublishApprove);
+        $assign('api.admin.course.delete.reject', $coursesPublishReject);
+        $assign('api.admin.course.delete.history', array_merge($coursesView, $coursesPublishReview, $coursesPublishRequest, $coursesDelete));
+        $assign('api.admin.course.episode.publish.request', $coursesPublishRequest);
+        $assign('api.admin.course.episode.publish.cancel', $coursesPublishRequest);
+        $assign('api.admin.course.episode.publish.approve', $coursesPublishApprove);
+        $assign('api.admin.course.episode.publish.reject', $coursesPublishReject);
+        $assign('api.admin.course.episode.publish.unpublish', $coursesUnpublish);
+        $assign('api.admin.course.episode.publish.history', array_merge($coursesView, $coursesPublishReview, $coursesPublishRequest));
         $assign([
             'api.admin.course.remove-file',
             'api.admin.course.upload-poster',

@@ -50,6 +50,29 @@ class CourseAvailabilityService
     }
 
     /** Archive courses: only users with an existing enrollment/purchase record may access content. */
+    public function userCanWatchEpisodeContent(?\App\Models\User $user, Episode $episode): bool
+    {
+        $episode->loadMissing('section.course');
+        $course = $episode->section?->course;
+        if (! $course) {
+            return false;
+        }
+
+        if ((int) $episode->lock === 0) {
+            return true;
+        }
+
+        if (! $user) {
+            return false;
+        }
+
+        if ($user->is_staff || $user->is_superuser || (int) $course->teacher_id === (int) $user->id) {
+            return true;
+        }
+
+        return $this->userHasCourseAccess($user, $course);
+    }
+
     public function userHasCourseAccess(?\App\Models\User $user, Course $course): bool
     {
         if (! $user) {

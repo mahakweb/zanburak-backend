@@ -221,7 +221,14 @@ class PaymentService
 
     public function verify(Payment $payment, array $callbackData = []): array
     {
-        try {
+        return DB::transaction(function () use ($payment, $callbackData) {
+            $payment = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+
+            if ($this->isAlreadyCompleted($payment)) {
+                return ['status' => 'paid', 'already_verified' => true];
+            }
+
+            try {
             $verifyOptions = $this->buildDigipayVerifyOptions($payment, $callbackData);
             $gateway = new PaymentGateway($payment->driver);
             $verifyAmount = (int) ($payment->gateway_paid_amount ?? $payment->amount);
@@ -277,17 +284,22 @@ class PaymentService
 
             return ['status' => 'paid'];
         } catch (Exception $e) {
-            $payment->update(['status' => 'failed']);
-            
-            // ارسال notification پرداخت ناموفق
+            $payment->update(['status' => false]);
+
             event(new \App\Events\Payment\PaymentFailed(
                 $payment->user,
                 $payment->amount,
                 $e->getMessage()
             ));
-            
+
             return ['status' => 'failed', 'error' => $e->getMessage()];
         }
+        });
+    }
+
+    protected function isAlreadyCompleted(Payment $payment): bool
+    {
+        return (bool) $payment->status && $payment->paid_at !== null;
     }
 
     /**
@@ -361,6 +373,13 @@ class PaymentService
                     break;
 
                 case Plan::class:
+                    $alreadyPlan = $user->plans()
+                        ->where('plans.id', $payable->id)
+                        ->wherePivot('payment_id', $payment->id)
+                        ->exists();
+                    if ($alreadyPlan) {
+                        break;
+                    }
                     $user->plans()->attach($payable->id, [
                         'price' => $payable->price,
                         'expired_at' => Carbon::now()->addDays($payable->period_time),
@@ -574,6 +593,13 @@ class PaymentService
 	 */
 	public function verifyWalletPayment(Payment $payment, array $callbackData = []): array
 	{
+		return DB::transaction(function () use ($payment, $callbackData) {
+			$payment = Payment::query()->whereKey($payment->id)->lockForUpdate()->firstOrFail();
+
+			if ($this->isAlreadyCompleted($payment)) {
+				return ['status' => 'paid', 'already_verified' => true];
+			}
+
 		try {
 			$verifyOptions = $this->buildDigipayVerifyOptions($payment, $callbackData);
 			$gateway = new PaymentGateway($payment->driver);
@@ -605,9 +631,10 @@ class PaymentService
 
 			return ['status' => 'paid'];
 		} catch (Exception $e) {
-			$payment->update(['status' => 'failed']);
+			$payment->update(['status' => false]);
 			return ['status' => 'failed', 'error' => $e->getMessage()];
 		}
+		});
 	}
 
 	/**
@@ -615,7 +642,14 @@ class PaymentService
 	 */
 	protected function handleSuccessfulWalletPayment(Payment $payment, $receipt): void
 	{
-		$user = $payment->user;
+		$user = $payment->user()->lockForUpdate()->first();
+		if (! $user) {
+			return;
+		}
+
+		if ($user->wallets()->where('payment_id', $payment->id)->where('type', 'increase')->exists()) {
+			return;
+		}
 
 		// ایجاد رکورد wallet (uuid و reference_id خودکار ایجاد می‌شود)
 		$wallet = $user->wallets()->create([

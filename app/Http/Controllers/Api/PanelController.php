@@ -981,17 +981,9 @@ class PanelController extends Controller
         };
 
         $status = $request->input('status', 'all');
-        $statusFilter = match ($status) {
-            'published' => 1,      // Filter for published comments (approved = 1)
-            'unpublished' => 0,    // Filter for unpublished comments (approved = 0)
-            default => null,       // No specific status filter, show all
-        };
 
         $commentsQuery = $user->comments()->where('commentable_type', $commentable_type);
-
-        if (!is_null($statusFilter)) {
-            $commentsQuery->where('approved', $statusFilter);
-        }
+        $commentsQuery->ofModerationStatus($status);
 
         $comments = $commentsQuery->orderBy('created_at', $sortOrder)->get();
 
@@ -1011,7 +1003,7 @@ class PanelController extends Controller
             return [
                 'id' => $item->id,
                 'comment' => $item->comment,
-                'approved' => $item->approved,
+                ...$item->moderationFields(),
                 'created_at' => $item->created_at,
                 'updated_at' => $item->updated_at,
                 'commentable' => match ($commentable_type) {
