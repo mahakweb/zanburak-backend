@@ -1077,54 +1077,85 @@ class CourseController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'course_id' => ['required', 'exists:courses,id'],
-            'filename' => ['required', 'string'],
-            'mime' => ['required', 'string'],
-            'size' => ['required', 'integer', 'min:1'],
+            'file' => ['nullable', 'file'],
+            'filename' => ['nullable', 'string'],
+            'mime' => ['nullable', 'string'],
+            'size' => ['nullable', 'integer', 'min:1'],
             'title' => ['nullable', 'string', 'max:255'],
         ]);
         if (!$validator->passes()) {
             return response()->json(['message' => 'Validation error!', 'errors' => $validator->errors()->toArray()], 422);
-        } else {
-            $user = auth('api')->user();
-            $validData = $validator->validated();
-            $course = Course::findOrFail($request->course_id);
-            $this->authorizeCourse($course, 'update');
-            if (!$course) {
-                return response()->json(['message' => 'Error! course not found'], 404);
-            }
+        }
 
+        $user = auth('api')->user();
+        $validData = $validator->validated();
+        $course = Course::findOrFail($request->course_id);
+        $this->authorizeCourse($course, 'update');
+        if (!$course) {
+            return response()->json(['message' => 'Error! course not found'], 404);
+        }
 
-            $disk = 'static';
-            $folder = "attach/" . date('Y/m/d');
-            $ext = pathinfo($validData['filename'], PATHINFO_EXTENSION);
+        $disk = 'static';
+        if (!config("filesystems.disks.{$disk}")) {
+            $disk = 'public';
+        }
+        $folder = "attach/" . date('Y/m/d');
+
+        // Direct upload to main server (preferred, eliminates worker dependency)
+        if ($request->hasFile('file')) {
+            $uploadedFile = $request->file('file');
+            $originalName = $validData['filename'] ?? $uploadedFile->getClientOriginalName();
+            $ext = pathinfo($originalName, PATHINFO_EXTENSION);
             $generated = Str::uuid()->toString();
-            $filePath = "{$folder}/{$generated}.{$ext}";
+            $basename = "{$generated}" . ($ext ? ".{$ext}" : '');
+            $filePath = "{$folder}/{$basename}";
 
-            $claims = [
-                'sub' => 'upload',
-                'type' => 'attachment',
-                'disk' => $disk,
-                'path' => $filePath,
-                'mime' => $validData['mime'],
-                'size' => (int) $validData['size'],
-                'filename' => $validData['filename'],
-                'title' => $this->attachmentTitle($validData),
-                'courseId' => $course->id,
-                'userId' => optional($user)->id,
-                'replace' => false,
-            ];
+            Storage::disk($disk)->putFileAs($folder, $uploadedFile, $basename);
 
-            $tokenData = UploadTokenService::generate($claims);
+            $diskUrl = config("filesystems.disks.{$disk}.url");
+            $publicUrl = $diskUrl
+                ? rtrim($diskUrl, '/') . '/' . ltrim($filePath, '/')
+                : $filePath;
+
+            $title = $this->attachmentTitle($validData) ?: pathinfo($originalName, PATHINFO_FILENAME);
+            $attach = $course->attachs()->create([
+                'title' => $title,
+                'url' => $publicUrl,
+            ]);
 
             return response()->json([
-                'message' => 'Upload initialized. Use worker to upload the file.',
-                'uploadPath' => $filePath,
-                'uploadToken' => $tokenData['token'],
-                'workerUploadUrl' => rtrim(config('upload.worker_base_url'), '/') . '/api/upload/attachment',
-                'expiresAt' => $tokenData['expires_at'],
+                'message' => 'Attachment uploaded successfully.',
+                'attach' => $this->mapAttachRecord($attach),
             ], 200);
-
         }
+
+        $ext = pathinfo((string) ($validData['filename'] ?? 'file.bin'), PATHINFO_EXTENSION);
+        $generated = Str::uuid()->toString();
+        $filePath = "{$folder}/{$generated}.{$ext}";
+
+        $claims = [
+            'sub' => 'upload',
+            'type' => 'attachment',
+            'disk' => $disk,
+            'path' => $filePath,
+            'mime' => $validData['mime'] ?? 'application/octet-stream',
+            'size' => (int) ($validData['size'] ?? 1),
+            'filename' => $validData['filename'] ?? 'file.bin',
+            'title' => $this->attachmentTitle($validData),
+            'courseId' => $course->id,
+            'userId' => optional($user)->id,
+            'replace' => false,
+        ];
+
+        $tokenData = UploadTokenService::generate($claims);
+
+        return response()->json([
+            'message' => 'Upload initialized. Use worker to upload the file.',
+            'uploadPath' => $filePath,
+            'uploadToken' => $tokenData['token'],
+            'workerUploadUrl' => rtrim(config('upload.worker_base_url'), '/') . '/api/upload/attachment',
+            'expiresAt' => $tokenData['expires_at'],
+        ], 200);
     }
 
     public function removeAttachedFile($course, $attachId = null)

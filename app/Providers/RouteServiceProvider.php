@@ -56,6 +56,11 @@ class RouteServiceProvider extends ServiceProvider
                     require base_path('routes/api/broadcast.php');
                 });
 
+            Route::middleware('api')
+                ->prefix('api/local-processor')
+                ->as('api.local-processor.')
+                ->group(base_path('routes/api/local-processor.php'));
+
             Route::middleware('web')
                 ->group(base_path('routes/web/home.php'));
 

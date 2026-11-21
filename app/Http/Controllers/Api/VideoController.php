@@ -165,4 +165,74 @@ class VideoController extends Controller
                 ]);
             });
     }
+
+    public function episodeThumbnail(Episode $episode, int $number)
+    {
+        $stream = $episode->videos()->where('type', 'stream')->first();
+        if (! $stream || empty($stream->path)) {
+            return response()->noContent(404);
+        }
+
+        $streamDir = rtrim(str_replace('\\', '/', dirname($stream->path)), '/');
+        $indexStr = sprintf('%04d', max(1, $number));
+        $thumbRelPath = $streamDir . '/thumbnails/thumb_' . $indexStr . '.jpg';
+        $disk = $stream->disk ?: 'static';
+
+        $diskUrl = config("filesystems.disks.{$disk}.url");
+        if ($diskUrl) {
+            $fileUrl = rtrim((string) $diskUrl, '/') . '/' . ltrim($thumbRelPath, '/');
+            return redirect()->away($fileUrl, 302, [
+                'Cache-Control' => 'public, max-age=86400, immutable',
+            ]);
+        }
+
+        try {
+            if (! Storage::disk($disk)->exists($thumbRelPath)) {
+                return response()->noContent(404);
+            }
+
+            $content = Storage::disk($disk)->get($thumbRelPath);
+            return response($content, 200, [
+                'Content-Type' => 'image/jpeg',
+                'Cache-Control' => 'public, max-age=86400, immutable',
+            ]);
+        } catch (\Throwable $e) {
+            return response()->noContent(404);
+        }
+    }
+
+    public function courseThumbnail(Course $course, int $number)
+    {
+        $trailer = $course->videos()->where('type', 'trailer')->first();
+        if (! $trailer || empty($trailer->path)) {
+            return response()->noContent(404);
+        }
+
+        $streamDir = rtrim(str_replace('\\', '/', dirname($trailer->path)), '/');
+        $indexStr = sprintf('%04d', max(1, $number));
+        $thumbRelPath = $streamDir . '/thumbnails/thumb_' . $indexStr . '.jpg';
+        $disk = $trailer->disk ?: 'static';
+
+        $diskUrl = config("filesystems.disks.{$disk}.url");
+        if ($diskUrl) {
+            $fileUrl = rtrim((string) $diskUrl, '/') . '/' . ltrim($thumbRelPath, '/');
+            return redirect()->away($fileUrl, 302, [
+                'Cache-Control' => 'public, max-age=86400, immutable',
+            ]);
+        }
+
+        try {
+            if (! Storage::disk($disk)->exists($thumbRelPath)) {
+                return response()->noContent(404);
+            }
+
+            $content = Storage::disk($disk)->get($thumbRelPath);
+            return response($content, 200, [
+                'Content-Type' => 'image/jpeg',
+                'Cache-Control' => 'public, max-age=86400, immutable',
+            ]);
+        } catch (\Throwable $e) {
+            return response()->noContent(404);
+        }
+    }
 }

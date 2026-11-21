@@ -319,6 +319,10 @@ Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin
     Route::post('/video/process/{video}', [\App\Http\Controllers\Api\Admin\Course\VideoController::class, 'process'])->name('video.process');
     Route::post('/video/process/{video}/cancel', [\App\Http\Controllers\Api\Admin\Course\VideoController::class, 'cancel'])->name('video.process.cancel');
     Route::get('/video/{video}/status', [\App\Http\Controllers\Api\Admin\Course\VideoController::class, 'status'])->name('video.status');
+    Route::post('/video/local-process/init', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'initAndStart'])->name('video.local-process.init');
+    Route::post('/video/local-process/{video}', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'start'])->name('video.local-process.start');
+    Route::get('/video/local-process/{video}/status', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'status'])->name('video.local-process.status');
+    Route::post('/video/local-process/{video}/cancel', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'cancel'])->name('video.local-process.cancel');
 
     // Discounts
     Route::get('/discounts', [\App\Http\Controllers\Api\Admin\Discount\DiscountController::class, 'index'])->name('discounts.index');

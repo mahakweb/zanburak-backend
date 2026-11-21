@@ -181,9 +181,10 @@ class EpisodeController extends Controller
         }
 
         // Compute can_download according to business rules (videos)
+        $hasDownloadVideos = $episode->videos()->where('type', 'download')->exists();
         $canDownload = false;
         if ($user) {
-            $canDownload = $user->canDownloadCourse($course);
+            $canDownload = $user->canDownloadCourse($course) && $hasDownloadVideos;
         } else {
             $canDownload = false;
         }
@@ -281,6 +282,7 @@ class EpisodeController extends Controller
             'quizzes' => $this->quizzesForEpisodeContext($episode),
             'episode_quizzes' => $this->quizzesFor(Episode::class, $episode->id),
             'can_download' => $canDownload,
+            'has_download' => $hasDownloadVideos,
             'comments_count' => $commentsCount,
             'likes_count' => $likesCount,
             'user_has_liked' => $userHasLiked,

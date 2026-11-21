@@ -4,7 +4,9 @@ use Illuminate\Support\Facades\Route;
 
 // Video playlists and keys (signed where needed)
 Route::get('episode/{episode}/playlist', [\App\Http\Controllers\Api\VideoController::class, 'episodeVideo'])->name('api.episode-video');
+Route::get('episode/{episode}/thumbnail/{number}', [\App\Http\Controllers\Api\VideoController::class, 'episodeThumbnail'])->name('api.episode-thumbnail');
 Route::get('course/{course}/playlist', [\App\Http\Controllers\Api\VideoController::class, 'courseVideo'])->name('api.course-video');
+Route::get('course/{course}/thumbnail/{number}', [\App\Http\Controllers\Api\VideoController::class, 'courseThumbnail'])->name('api.course-thumbnail');
 Route::get('/hls/key', [\App\Http\Controllers\Api\VideoController::class, 'videoKey'])->name('api.video-key')->middleware(['signed', 'video.player']);
 Route::get('/hls/segment', [\App\Http\Controllers\Api\VideoController::class, 'videoM3u8'])->name('api.video-m3u8')->middleware(['signed', 'video.player']);
 Route::get('/hls/manifest', [\App\Http\Controllers\Api\VideoController::class, 'videoPlaylist'])->name('api.video-playlist')->middleware(['signed', 'video.player']);

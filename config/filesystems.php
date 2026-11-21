@@ -54,6 +54,7 @@ return [
             'url' => env('STATIC_URL', 'https://static.zanburak.ir'),
             'root' => env('STATIC_FTP_ROOT', '/public_html'),
             'passive' => true,
+            'timeout' => (int) env('STATIC_FTP_TIMEOUT', 5),
         ],
 
         /*

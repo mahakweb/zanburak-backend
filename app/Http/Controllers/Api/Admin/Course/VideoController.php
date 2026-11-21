@@ -39,13 +39,15 @@ class VideoController extends Controller
             }
         }
 
-        $disk = strtolower((string) $request->input('storage_disk', config('upload.video_disk', 'media')));
+        $disk = strtolower((string) $request->input('storage_disk', config('upload.video_disk', 'dl')));
         if (!in_array($disk, ['dl', 'static', 'media'], true)) {
-            $disk = 'media';
+            $disk = 'static';
         }
         if (!config("filesystems.disks.{$disk}")) {
             return response()->json(['message' => "Storage disk [{$disk}] is not configured."], 422);
-        }        if ($episodeId) {
+        }
+
+        if ($episodeId) {
             $folder = "raw/course/{$course->slug}/episodes/{$episodeId}";
         } else {
             $folder = "raw/course/{$course->slug}/trailer";
@@ -54,6 +56,23 @@ class VideoController extends Controller
         $ext = pathinfo($request->input('filename'), PATHINFO_EXTENSION);
         $generated = Str::uuid()->toString();
         $filePath = "{$folder}/{$generated}.{$ext}";
+
+        $raw = \App\Models\Video::updateOrCreate(
+            [
+                'videoable_id' => $episodeId ?: $courseId,
+                'videoable_type' => $episodeId ? Episode::class : Course::class,
+                'type' => 'raw',
+            ],
+            [
+                'title' => pathinfo($request->input('filename'), PATHINFO_FILENAME),
+                'path' => $filePath,
+                'disk' => $disk,
+                'size' => (int) $request->input('size'),
+                'duration' => (int) $request->input('duration', 0),
+                'status' => 'pending',
+                'progress' => 0,
+            ]
+        );
 
         $claims = [
             'sub' => 'upload',
@@ -70,7 +89,8 @@ class VideoController extends Controller
         $tokenData = UploadTokenService::generate($claims);
 
         return response()->json([
-            'message' => 'Upload initialized. Use worker to upload the file.',
+            'message' => 'Upload initialized.',
+            'video_id' => $raw->id,
             'uploadPath' => $filePath,
             'uploadToken' => $tokenData['token'],
             'workerUploadUrl' => rtrim(config('upload.worker_base_url'), '/') . '/api/upload/video',
@@ -147,7 +167,7 @@ class VideoController extends Controller
                 $outputs = ['stream'];
             }
 
-            $storageDisk = (string) $request->input('storage_disk', config('upload.video_disk', 'dl'));
+            $storageDisk = (string) $request->input('storage_disk', $raw->disk ?: config('upload.video_disk', 'dl'));
             $watermark = $request->input('watermark');
             if (!is_array($watermark)) {
                 $watermark = [
@@ -182,6 +202,7 @@ class VideoController extends Controller
                 $multipart = [
                     ['name' => 'force', 'contents' => $request->boolean('force') ? '1' : '0'],
                     ['name' => 'storage_disk', 'contents' => $storageDisk],
+                    ['name' => 'thumbnails_enabled', 'contents' => $request->boolean('thumbnails_enabled') ? '1' : '0'],
                     ['name' => 'watermark_enabled', 'contents' => !empty($watermark['enabled']) ? '1' : '0'],
                     ['name' => 'watermark_type', 'contents' => (string) ($watermark['type'] ?? 'image')],
                     ['name' => 'watermark_text', 'contents' => (string) ($watermark['text'] ?? '')],
@@ -236,6 +257,7 @@ class VideoController extends Controller
                         'download_qualities' => $downloadQualities,
                         'outputs' => $outputs,
                         'storage_disk' => $storageDisk,
+                        'thumbnails_enabled' => $request->boolean('thumbnails_enabled'),
                         'watermark' => $watermark,
                     ],
                     'http_errors' => false,
