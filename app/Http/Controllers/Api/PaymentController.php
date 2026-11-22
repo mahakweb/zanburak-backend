@@ -242,14 +242,14 @@ class PaymentController extends Controller
         try {
             if (PaymentGatewayMetadata::isInstallmentGatewayData($purchaseOptions)) {
                 $payment->loadMissing('items.payable');
-                $hasEligible = $payment->items->contains(function ($item) {
+                $allEligible = $payment->items->isNotEmpty() && $payment->items->every(function ($item) {
                     $payable = $item->payable;
 
                     return $payable && (bool) ($payable->allows_installment ?? false);
                 });
 
-                if (!$hasEligible) {
-                    return response()->json(['error' => 'هیچ موردی در این فاکتور برای پرداخت اقساطی مجاز نیست.'], 422);
+                if (!$allEligible) {
+                    return response()->json(['error' => 'پرداخت اقساطی فقط برای سفارش‌هایی که تمام اقلام آن‌ها اقساطی هستند مجاز است.'], 422);
                 }
             }
 
@@ -578,5 +578,13 @@ class PaymentController extends Controller
             ->firstOrFail();
 
         return response()->json($payment);
+    }
+
+    public function gateways()
+    {
+        return response()->json([
+            'commissions' => \App\Support\GatewayCommission::allCommissions(),
+            'product_type' => (int) config('payment.drivers.digipay.productType', 1),
+        ]);
     }
 }

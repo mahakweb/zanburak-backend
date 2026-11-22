@@ -19,18 +19,18 @@ return [
     */
     'gateway_commissions' => [
         'drivers' => [
-            'zibal' => 0,
-            'zarinpal' => 0,
+            'zibal' => (float) env('ZIBAL_COMMISSION_PERCENT', 0),
+            'zarinpal' => (float) env('ZARINPAL_COMMISSION_PERCENT', 0),
         ],
         'digipay' => [
-            'unified' => 15,
+            'unified' => (float) env('DIGIPAY_COMMISSION_PERCENT', 15),
             'modes' => [
-                'credit' => 15,      // 4pay
-                'facilities' => 12,  // c-credit
+                'credit' => (float) env('DIGIPAY_CREDIT_COMMISSION_PERCENT', 15),      // 4pay
+                'facilities' => (float) env('DIGIPAY_FACILITIES_COMMISSION_PERCENT', 12),  // c-credit
             ],
             'preferred_gateways' => [
-                '0' => 10, // C-wallet
-                '2' => 0,  // IPG / bank card
+                '0' => (float) env('DIGIPAY_CWALLET_COMMISSION_PERCENT', 10), // C-wallet
+                '2' => (float) env('DIGIPAY_IPG_COMMISSION_PERCENT', 0),  // IPG / bank card
             ],
         ],
     ],
@@ -107,8 +107,9 @@ return [
             'digipayVersion' => '2022-02-02',
             'sellerId' => env('DIGIPAY_SELLER_ID', env('DIGIPAY_USERNAME', 'zanburak')),
             'supplierId' => env('DIGIPAY_SUPPLIER_ID', env('DIGIPAY_USERNAME', 'zanburak')),
-            'brand' => env('DIGIPAY_BRAND', 'zanburak'),
+            'brand' => env('DIGIPAY_BRAND', 'زنبورک'),
             'categoryId' => env('DIGIPAY_CATEGORY_ID', 'service'),
+            'productType' => (int) env('DIGIPAY_PRODUCT_TYPE', 1),
             'currency' => 'T',
             'callbackUrl' => 'http://yoursite.com/path/to',
             'description' => 'payment using digipay',

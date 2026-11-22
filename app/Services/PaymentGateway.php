@@ -284,7 +284,7 @@ class PaymentGateway
             'basket_item_count' => count($data['basketDetailsDto']['items'] ?? []),
             'preferred_gateway' => $data['additionalInfo']['preferredGateway'] ?? null,
             'basket_sample' => !empty($data['basketDetailsDto']['items'][0])
-                ? array_intersect_key($data['basketDetailsDto']['items'][0], array_flip(['sellerId', 'supplierId', 'productCode', 'productType', 'categoryId']))
+                ? array_intersect_key($data['basketDetailsDto']['items'][0], array_flip(['productCode', 'productType', 'brand', 'count']))
                 : null,
         ]);
 

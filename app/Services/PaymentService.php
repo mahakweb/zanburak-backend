@@ -709,14 +709,18 @@ class PaymentService
     {
         $carts = $user->carts()->with('cartable')->get();
 
-        $hasEligible = $carts->contains(function ($cart) {
+        if ($carts->isEmpty()) {
+            throw new \RuntimeException('سبد خرید خالی است.');
+        }
+
+        $allEligible = $carts->every(function ($cart) {
             $item = $cart->cartable;
 
             return $item && (bool) ($item->allows_installment ?? false);
         });
 
-        if (!$hasEligible) {
-            throw new \RuntimeException('هیچ موردی در سبد خرید برای پرداخت اقساطی مجاز نیست.');
+        if (!$allEligible) {
+            throw new \RuntimeException('پرداخت اقساطی فقط در صورتی مجاز است که تمام اقلام سبد خرید دارای قابلیت پرداخت اقساطی باشند.');
         }
     }
 
@@ -883,16 +887,18 @@ class PaymentService
 
     protected function buildDigipayWalletBasketDetails(Payment $payment): array
     {
+        $rawBasketId = str_replace('-', '', (string) $payment->uuid);
+        $basketId = substr($rawBasketId, 0, 30);
+        $brand = (string) config('payment.drivers.digipay.brand', 'زانبورک');
+        $productType = (int) config('payment.drivers.digipay.productType', 1);
+
         return [
-            'basketId' => $payment->uuid,
+            'basketId' => $basketId,
             'items' => [[
-                'sellerId' => 'zanburak',
-                'supplierId' => 'zanburak',
                 'productCode' => 'wallet-topup',
-                'brand' => 'zanburak',
-                'productType' => 3,
+                'brand' => $brand,
+                'productType' => $productType,
                 'count' => 1,
-                'categoryId' => 'service',
             ]],
         ];
     }
@@ -900,22 +906,17 @@ class PaymentService
     protected function buildDigipayBasketDetails(Payment $payment): array
     {
         $digipayConfig = config('payment.drivers.digipay', []);
-        $sellerId = (string) ($digipayConfig['sellerId'] ?? 'zanburak');
-        $supplierId = (string) ($digipayConfig['supplierId'] ?? 'zanburak');
-        $brand = (string) ($digipayConfig['brand'] ?? 'zanburak');
-        $categoryId = (string) ($digipayConfig['categoryId'] ?? 'service');
+        $brand = (string) ($digipayConfig['brand'] ?? 'زانبورک');
+        $productType = (int) ($digipayConfig['productType'] ?? 1);
         $items = [];
 
         foreach ($payment->items as $index => $item) {
             $payable = $item->payable;
             $items[] = [
-                'sellerId' => $sellerId,
-                'supplierId' => $supplierId,
                 'productCode' => (string) ($payable->id ?? ('item-' . ($index + 1))),
                 'brand' => $brand,
-                'productType' => 3,
-                'count' => 1,
-                'categoryId' => $categoryId,
+                'productType' => $productType,
+                'count' => (int) ($item->quantity ?? 1),
             ];
         }
 
@@ -923,8 +924,12 @@ class PaymentService
             throw new \RuntimeException('سبد خرید دیجی‌پی خالی است.');
         }
 
+        // DigiPay requires basketId to be at most 30 characters
+        $rawBasketId = str_replace('-', '', (string) $payment->uuid);
+        $basketId = substr($rawBasketId, 0, 30);
+
         return [
-            'basketId' => $payment->uuid,
+            'basketId' => $basketId,
             'items' => $items,
         ];
     }
@@ -958,13 +963,16 @@ class PaymentService
         }
 
         $products = $payment->items
-            ->map(fn ($item) => (string) ($item->payable_id ?? $item->id))
+            ->map(function ($item) {
+                $payable = $item->payable;
+                return (string) ($payable->title ?? $payable->name ?? ('دوره ' . ($payable->id ?? $item->id)));
+            })
             ->filter()
             ->values()
             ->all();
 
         if ($products === []) {
-            $products = [$payment->uuid];
+            $products = ['دوره آموزشی زانبورک'];
         }
 
         try {

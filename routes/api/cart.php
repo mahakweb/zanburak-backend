@@ -15,6 +15,7 @@ Route::middleware('auth:sanctum')->prefix('cart')->as('api.cart.')->group(functi
 });
 
 // Payment
+Route::get('/payment/gateways', [\App\Http\Controllers\Api\PaymentController::class, 'gateways'])->name('api.payment.gateways');
 Route::middleware('auth:sanctum')->post('/cart/pay', [\App\Http\Controllers\Api\PaymentController::class, 'store']);
 Route::middleware('auth:sanctum')->prefix('payment')->as('api.payment.')->group(function () {
     Route::post('/retry/{uuid}', [\App\Http\Controllers\Api\PaymentController::class, 'retry'])->name('retry');

@@ -183,6 +183,7 @@ class CartController extends Controller
             'final_price' => $cartResponse['final_price'] ?? max(0, $cartResponse['total_price'] - $cartResponse['total_discount']),
             'discount_code' => $cartResponse['discount_code'] ?? null,
             'applied_coupon' => $cartResponse['applied_coupon'] ?? null,
+            'gateway_commissions' => \App\Support\GatewayCommission::allCommissions(),
         ];
     }
 }
