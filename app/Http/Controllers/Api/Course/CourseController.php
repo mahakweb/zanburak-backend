@@ -40,10 +40,18 @@ class CourseController extends Controller
         $status = $request->input('status', []);
         $order = $request->input('order', 'newest');
         $installment = $request->input('installment');
+        $search = $request->input('search');
 
         $query = Course::where('publish', '1')
             ->notArchived()
             ->with('status:id,title,english_title,slug')
+            ->when($search, function ($q, $search) {
+                $q->where(function ($sq) use ($search) {
+                    $sq->where('title', 'like', "%{$search}%")
+                       ->orWhere('english_title', 'like', "%{$search}%")
+                       ->orWhere('short_description', 'like', "%{$search}%");
+                });
+            })
             ->cat($cat)
             ->type($type)
             ->status($status)
@@ -244,6 +252,12 @@ class CourseController extends Controller
                 $course->trailer_status = 'processed';
                 $course->trailer_video_id = $trailerRecord->id;
                 $course->has_stream_trailer = true;
+                $trailerDisk = $trailerRecord->disk ?: 'static';
+                $signer = app(\App\Services\Video\VideoUrlSigner::class);
+                if ($signer->isRemoteDisk($trailerDisk)) {
+                    $trailerPath = parse_url($trailerRecord->path, PHP_URL_PATH) ?: $trailerRecord->path;
+                    $course->trailer_stream_url = $signer->signHlsStreamUrl($trailerPath, $trailerDisk, 60);
+                }
             } else {
                 $course->has_stream_trailer = false;
 

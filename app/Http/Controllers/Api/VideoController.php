@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Course;
 use App\Models\Episode;
 use App\Services\Course\CourseAvailabilityService;
+use App\Services\Video\VideoUrlSigner;
 use App\Support\HlsMedia;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -21,7 +22,7 @@ class VideoController extends Controller
             return response()->json(['message' => 'Not found'], 404);
         }
 
-        $user = auth('sanctum')->user() ?: auth('api')->user();
+        $user = auth('sanctum')->user() ?: auth('web')->user() ?: auth('api')->user() ?: auth()->user();
         $availability = app(CourseAvailabilityService::class);
         $playBlock = $availability->assertEpisodeViewable($episode, $user);
         if ($playBlock) {
@@ -45,11 +46,32 @@ class VideoController extends Controller
         $path = parse_url($stream->path, PHP_URL_PATH) ?: $stream->path;
         $disk = $stream->disk ?: 'static';
 
-        return redirect(URL::temporarySignedRoute(
+        $signer = app(VideoUrlSigner::class);
+        if ($signer->isRemoteDisk($disk)) {
+            $directUrl = $signer->signHlsStreamUrl($path, $disk);
+            if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+                return response()->json([
+                    'stream_url' => $directUrl,
+                    'url' => $directUrl,
+                ]);
+            }
+            return redirect()->away($directUrl);
+        }
+
+        $localSignedUrl = URL::temporarySignedRoute(
             'api.video-playlist',
             now()->addMinutes(60),
             ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
-        ));
+        );
+
+        if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+            return response()->json([
+                'stream_url' => $localSignedUrl,
+                'url' => $localSignedUrl,
+            ]);
+        }
+
+        return redirect($localSignedUrl);
     }
 
     public function courseVideo(Course $course)
@@ -60,25 +82,63 @@ class VideoController extends Controller
 
         $trailer = $course->videos()->where('type', 'trailer')->first();
 
-        if ($trailer && str_contains((string) $trailer->path, '.m3u8')) {
-            $path = parse_url($trailer->path, PHP_URL_PATH);
-            $disk = $trailer->disk;
+        $signer = app(VideoUrlSigner::class);
 
-            return redirect(URL::temporarySignedRoute(
+        if ($trailer && str_contains((string) $trailer->path, '.m3u8')) {
+            $path = parse_url($trailer->path, PHP_URL_PATH) ?: $trailer->path;
+            $disk = $trailer->disk ?: 'static';
+
+            if ($signer->isRemoteDisk($disk)) {
+                $directUrl = $signer->signHlsStreamUrl($path, $disk, 60);
+                if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+                    return response()->json([
+                        'stream_url' => $directUrl,
+                        'url' => $directUrl,
+                    ]);
+                }
+                return redirect()->away($directUrl);
+            }
+
+            $localSignedUrl = URL::temporarySignedRoute(
                 'api.video-playlist',
                 now()->addMinutes(20),
                 ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
-            ));
+            );
+            if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+                return response()->json([
+                    'stream_url' => $localSignedUrl,
+                    'url' => $localSignedUrl,
+                ]);
+            }
+            return redirect($localSignedUrl);
         }
 
-        $path = parse_url((string) $course->trailer, PHP_URL_PATH);
-        $disk = $course->disk;
+        $path = parse_url((string) $course->trailer, PHP_URL_PATH) ?: (string) $course->trailer;
+        $disk = $course->disk ?: 'static';
 
-        return redirect(URL::temporarySignedRoute(
+        if ($path && $signer->isRemoteDisk($disk)) {
+            $directUrl = $signer->signHlsStreamUrl($path, $disk, 60);
+            if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+                return response()->json([
+                    'stream_url' => $directUrl,
+                    'url' => $directUrl,
+                ]);
+            }
+            return redirect()->away($directUrl);
+        }
+
+        $localSignedUrl = URL::temporarySignedRoute(
             'api.video-playlist',
             now()->addMinutes(20),
             ['path' => HlsMedia::assertSafePath($path), 'disk' => HlsMedia::assertSafeDisk($disk)]
-        ));
+        );
+        if (request()->wantsJson() || request()->ajax() || request()->header('Accept') === 'application/json' || request()->query('format') === 'json') {
+            return response()->json([
+                'stream_url' => $localSignedUrl,
+                'url' => $localSignedUrl,
+            ]);
+        }
+        return redirect($localSignedUrl);
     }
 
     public function videoKey()

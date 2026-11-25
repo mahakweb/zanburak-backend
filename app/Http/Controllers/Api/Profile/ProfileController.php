@@ -52,7 +52,9 @@ class ProfileController extends Controller
             'numberOfAnswers' => $username->answers->count(),
             'numberOfBestAnswers' => $username->BestAnswers()->count()
         ];
+        $user['numberOfArticles'] = \App\Models\Article::where('user_id', $username->id)->where('publish', '1')->count();
         $user['score'] = $username->currentScore();
+        $user['can_chat'] = (bool) ($username->resolvedMessengerSettings()->show_profile_chat ?? true);
         return response()->json(['message' => 'Success', 'user' => $user]);
     }
 

@@ -1,2 +1,3 @@
 @echo off
-ssh -p 9011 root@87.107.12.60
+ssh -p 22 root@87.107.1.15
+

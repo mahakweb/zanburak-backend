@@ -51,6 +51,7 @@ restore_path() {
 # Always keep runtime / geo data across wipe
 backup_path "database/ip2location"
 backup_path "storage"
+backup_path ".env"
 
 # App mode: keep vendor on server. Full mode: vendor is inside the zip.
 if [[ "$MODE" == "app" ]]; then
@@ -72,8 +73,17 @@ restore_path "storage"
 if [[ -f "$TARGET/production-env.txt" ]]; then
     echo "Applying production-env.txt as .env"
     cp "$TARGET/production-env.txt" "$TARGET/.env"
+elif [[ -f "$BACKUP_ROOT/.env" ]]; then
+    echo "Restoring existing .env from backup"
+    restore_path ".env"
 else
-    echo "WARNING: production-env.txt not found in package"
+    echo "WARNING: neither production-env.txt nor existing .env found"
+fi
+
+if [[ -f "$TARGET/.env" ]]; then
+    sed -i 's/\r$//' "$TARGET/.env" 2>/dev/null || true
+    chown "${WEB_USER}:${WEB_USER}" "$TARGET/.env" 2>/dev/null || true
+    chmod 660 "$TARGET/.env" 2>/dev/null || true
 fi
 
 mkdir -p \
@@ -84,6 +94,8 @@ mkdir -p \
     "$TARGET/storage/logs" \
     "$TARGET/storage/app/public" \
     "$TARGET/bootstrap/cache"
+
+rm -f "$TARGET/bootstrap/cache/"*.php
 
 LOCK_FILE="$TARGET/composer.lock"
 LOCK_HASH_FILE="$TARGET/vendor/.deploy-composer-lock.sha256"

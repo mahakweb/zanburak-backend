@@ -1,12 +1,10 @@
 APP_NAME=zanburak
 APP_ENV=production
-APP_KEY=base64:LkOpsHi7kQ29of2r9eH8+kZfQZmYYQaE+QlhgOuGZlE=
+APP_KEY=base64:E1gYKD+wlDfjvbSe5EzQ488ZF6w/2KsWLn/LWe68z2E=
 APP_DEBUG=false
 APP_URL=https://api.zanburak.ir
 FRONT_APP_URL=https://zanburak.ir
-
-# Explicit CORS origins for production and fallback dev access
-CORS_ALLOWED_ORIGINS=https://zanburak.ir,https://www.zanburak.ir,https://static.zanburak.ir,https://dl.zanburak.ir,http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080
+CORS_ALLOWED_ORIGINS=https://zanburak.ir,https://www.zanburak.ir,https://api.zanburak.ir,http://87.107.1.15,http://localhost:3000
 
 LOG_CHANNEL=stack
 LOG_DEPRECATIONS_CHANNEL=null
@@ -16,10 +14,8 @@ DB_CONNECTION=pgsql
 DB_HOST=127.0.0.1
 DB_PORT=5432
 DB_DATABASE=zanburak
-DB_USERNAME=zanburak
+DB_USERNAME=postgres
 DB_PASSWORD=Milad@4970
-DB_SSLMODE=prefer
-DB_SEARCH_PATH=public
 
 BROADCAST_DRIVER=reverb
 CACHE_DRIVER=file
@@ -36,43 +32,29 @@ REDIS_HOST=127.0.0.1
 REDIS_PASSWORD=null
 REDIS_PORT=6379
 
-# Messenger realtime (self-hosted, no external service). Redis enabled => instant realtime + fast cursor checks.
+# Messenger Redis hot-path (RAM outbox + live delivery; DB write-behind)
 MESSENGER_REDIS=true
 MESSENGER_HOT_PATH=true
 MESSENGER_FLUSH_BATCH=20
 MESSENGER_FLUSH_INTERVAL=2
 MESSENGER_OUTBOX_TTL=86400
-MESSENGER_STREAM_TTL=30
-MESSENGER_STREAM_POLL_MS=1000
-MESSENGER_STREAM_HEARTBEAT=15
-MESSENGER_STREAM_REDIS_BLOCK=5
-MESSENGER_TYPING_THROTTLE=2
-MESSENGER_EVENT_RETENTION_HOURS=48
-MESSENGER_MAX_PHOTO_KB=51200
-MESSENGER_MAX_VIDEO_KB=51200
-MESSENGER_MAX_AUDIO_KB=51200
-MESSENGER_MAX_VOICE_KB=51200
 
 MAIL_MAILER=smtp
 MAIL_HOST=mail.zanburak.ir
 MAIL_PORT=465
 MAIL_USERNAME=info@zanburak.ir
-MAIL_PASSWORD="Milad@4970"
+MAIL_PASSWORD=Milad@4970
 MAIL_ENCRYPTION=ssl
 MAIL_FROM_ADDRESS="info@zanburak.ir"
-MAIL_FROM_NAME="${APP_NAME}"
+MAIL_FROM_NAME="zanburak"
 
-# Admin mail inbox (live IMAP — cPanel: mail.zanburak.ir:993 SSL, SMTP :465 SSL)
+# Admin mail inbox (live IMAP — cPanel: mail.zanburak.ir:993 SSL)
 # Username = full email (e.g. admin@zanburak.ir), same password as webmail
 MAIL_INBOX_IMAP_HOST=mail.zanburak.ir
 MAIL_INBOX_IMAP_PORT=993
 MAIL_INBOX_IMAP_ENCRYPTION=ssl
 MAIL_INBOX_IMAP_VALIDATE_CERT=true
-MAIL_INBOX_DEFAULT_PASSWORD="Milad@4970"
-
-# Per-mailbox overrides (username defaults to the address)
-# MAIL_INBOX_ADMIN_PASSWORD=
-# MAIL_INBOX_SUPPORT_PASSWORD=
+MAIL_INBOX_DEFAULT_PASSWORD=Milad@4970
 
 AWS_ACCESS_KEY_ID=
 AWS_SECRET_ACCESS_KEY=
@@ -88,6 +70,27 @@ PUSHER_APP_SECRET=07b522a629e699ba30b8
 # PUSHER_SCHEME=http
 PUSHER_APP_CLUSTER=ap2
 
+# Laravel Reverb Configuration
+REVERB_APP_ID=zanburak-app
+REVERB_APP_KEY=zanburak-key
+REVERB_APP_SECRET=zanburak-secret
+REVERB_HOST=localhost
+REVERB_PORT=6001
+REVERB_SCHEME=http
+# Internal server bind (do not use 8080 — Vue dev server uses that port)
+REVERB_SERVER_HOST=127.0.0.1
+REVERB_SERVER_PORT=6001
+REVERB_BROADCAST_HOST=127.0.0.1
+REVERB_BROADCAST_PORT=6001
+REVERB_BROADCAST_SCHEME=http
+REVERB_SCALING_ENABLED=true
+REVERB_APP_MAX_MESSAGE_SIZE=65536
+REVERB_MAX_REQUEST_SIZE=65536
+
+VITE_REVERB_APP_KEY="${REVERB_APP_KEY}"
+VITE_REVERB_HOST="${REVERB_HOST}"
+VITE_REVERB_PORT="${REVERB_PORT}"
+VITE_REVERB_SCHEME="${REVERB_SCHEME}"
 
 PUSHER_NOTIFICATION_APP_ID=1823313
 PUSHER_NOTIFICATION_APP_KEY=2ff7417b3e06f38e3ea8
@@ -108,15 +111,19 @@ VITE_PUSHER_APP_CLUSTER="${PUSHER_APP_CLUSTER}"
 
 SCOUT_DRIVER=meilisearch
 MEILISEARCH_HOST=http://127.0.0.1:7700
-MEILISEARCH_KEY=MEILI_MASTER_KEY_PROD_987
+MEILISEARCH_KEY=MEILI_MASTER_KEY_LOCAL_123
 
 ZARINPAL_TOKEN=599ded3e-5d5c-4ece-8fdc-80a4a7f83001
 ZIBAL_TOKEN=66b11edaba643d000fb241b6
+
 
 DIGIPAY_CLIENT_ID=milad4970-client-id
 DIGIPAY_CLIENT_SECRET="se7EPt4yEj(#dD5"
 DIGIPAY_USERNAME=milad4970
 DIGIPAY_PASSWORD="Milad@4970"
+DIGIPAY_PRODUCT_TYPE=1
+DIGIPAY_BRAND=زنبورک
+DIGIPAY_COMMISSION_PERCENT=15
 
 
 GHASEDAK_API_KEY=b5b0d1a0c805a91bd079c1d587ebc0970596bd2989117e1aa155baf1fc65d358
@@ -125,8 +132,8 @@ GHASEDAK_LINE_NUMBER=30005006007762
 MELI_PAYAMAK_USERNAME=19168474970
 MELI_PAYAMAK_PASSWORD=EQ9FG
 
-FFMPEG_BINARIES=\usr\bin\ffmpeg
-FFPROBE_BINARIES=\usr\bin\ffprobe
+FFMPEG_BINARIES=/usr/bin/ffmpeg
+FFPROBE_BINARIES=/usr/bin/ffprobe
 
 GOOGLE_RECAPTCHA_SITE_KEY=6LekpCEqAAAAAHE8z9t1syVWcqJPrHGhp9ZBBq4c
 GOOGLE_RECAPTCHA_SECRET_KEY=6LekpCEqAAAAAE5O2XgrdElrCuf5MgEkHvjFGvx5
@@ -144,9 +151,8 @@ VITE_PUSHER_SCHEME="${PUSHER_SCHEME}"
 VITE_PUSHER_APP_CLUSTER="${PUSHER_APP_CLUSTER}"
 
 
-
-ZARINPAL_TOKEN=599ded3e-5d5c-4ece-8fdc-80a4a7f83001
-ZIBAL_TOKEN=66b11edaba643d000fb241b6
+ZARINPAL_TOKEN=a70eeb24-a997-4be6-b8d8-b1d8b0e4f96c
+ZIBAL_TOKEN=68fedf15ad11fa001464c46e
 
 GHASEDAK_API_KEY=b5b0d1a0c805a91bd079c1d587ebc0970596bd2989117e1aa155baf1fc65d358
 GHASEDAK_LINE_NUMBER=30005006007762
@@ -170,55 +176,41 @@ GITHUB_CLIENT_SECRET=c7b93b42bfbb9618070d00a8565a25cfcd64594d
 GITHUB_CALLBACK_URL=${APP_URL}/api/oauth/github/callback
 
 
-WORKER_BASE_URL=https://worker.zanburak.ir
+WORKER_BASE_URL=http://localhost:8001
+LOCAL_PROCESSOR_PROTOCOL=zanburak-video
+LOCAL_PROCESSOR_DOWNLOAD_URL=
+LOCAL_PROCESSOR_APP_VERSION=1.0.0
+LOCAL_PROCESSOR_TASK_TTL=120
+LOCAL_PROCESSOR_TOKEN_TTL=120
+LOCAL_PROCESSOR_HANDSHAKE_SECONDS=30
 UPLOAD_TOKEN_TTL=20
 UPLOAD_TOKEN_SECRET=8f3f0a2b0b4b9d6b7f3e2a961f0c4d9bbd1a2f36e7c4b8a0d93c6efb1d7a3c5
 
 
+
 SCORES_CONVERSION_RATE=1.35
 SCORES_MIN_SCORES=10000
-
-# ---------------------------------------------------------------------------
-# Laravel Reverb (self-hosted websockets, NO Pusher / NO external service)
-# The Reverb server runs internally and is reverse-proxied by Nginx over wss.
-# ---------------------------------------------------------------------------
-REVERB_APP_ID=728401
-REVERB_APP_KEY=zb_live_3kf9d2m7p1q8
-REVERB_APP_SECRET=zb_secret_a1b2c3d4e5f6g7h8i9j0
-REVERB_HOST="api.zanburak.ir"
-REVERB_PORT=443
-REVERB_SCHEME=https
-
-# Internal server bind (proxied by Nginx -> wss://api.zanburak.ir). Local-only for security.
-REVERB_SERVER_HOST=127.0.0.1
-REVERB_SERVER_PORT=8081
-
-# Laravel → Reverb publish (MUST be localhost). Never use the public host here —
-# PHP-FPM would call itself over HTTPS/DNS and stall, especially without internet.
-REVERB_BROADCAST_HOST=127.0.0.1
-REVERB_BROADCAST_PORT=8081
-REVERB_BROADCAST_SCHEME=http
-
-# Use Redis for Reverb horizontal scaling / pub-sub
-REVERB_SCALING_ENABLED=true
-
-VITE_REVERB_APP_KEY="${REVERB_APP_KEY}"
-VITE_REVERB_HOST="${REVERB_HOST}"
-VITE_REVERB_PORT="${REVERB_PORT}"
-VITE_REVERB_SCHEME="${REVERB_SCHEME}"
-# Messenger E2E + private media
+# Static / DL FTP (moved out of filesystems.php)
+STATIC_FTP_HOST=185.94.99.142
+STATIC_FTP_USERNAME=nowmwlli
+STATIC_FTP_PASSWORD=Milad@4970
+STATIC_URL=https://static.zanburak.ir
+STATIC_FTP_ROOT=/public_html
+# Course videos (raw/HLS)
+VIDEO_DISK=dl
+MEDIA_ROOT=D:/zanburak-media
+DL_FTP_HOST=185.94.99.142
+DL_FTP_USERNAME=mloyfyjy
+DL_FTP_PASSWORD=Milad@4970
+DL_FTP_ROOT=/public_html
+DL_URL=https://dl.zanburak.ir
 MESSENGER_E2E=true
 MESSENGER_MEDIA_PRIVATE=true
 MESSENGER_MEDIA_PRIVATE_FOLDER=private/messenger
-MESSENGER_MEDIA_DISK=static
+MESSENGER_MEDIA_DISK=dl
 
-# Static / DL FTP
-STATIC_FTP_HOST=185.235.196.20
-STATIC_FTP_USERNAME=zanburak
-STATIC_FTP_PASSWORD=6[4upf3VZ8VC@q
-STATIC_URL=https://static.zanburak.ir
-STATIC_FTP_ROOT=/public_html
-DL_FTP_HOST=185.252.28.150
-DL_FTP_USERNAME=dlmahakw
-DL_FTP_PASSWORD=o6N8M(]Q7hTzm8
-DL_FTP_ROOT=/public_html
+
+# Video Streaming & Download Host Security
+VIDEO_STREAM_SECRET=uftj30zp4skhe6b7ngl18qymiv9rcxao5wd2
+VIDEO_STREAM_EXPIRE_MINUTES=120
+VIDEO_DOWNLOAD_EXPIRE_MINUTES=180

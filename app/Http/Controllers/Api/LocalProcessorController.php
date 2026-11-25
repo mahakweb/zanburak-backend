@@ -49,11 +49,18 @@ class LocalProcessorController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
-        $disk = $this->local->sourceDisk($task);
-
         if ($task->status === LocalProcessTask::STATUS_CANCELLED) {
             return response()->json(['message' => 'پردازش توسط مدیر لغو شد.'], 409);
         }
+
+        $signer = app(\App\Services\Video\VideoUrlSigner::class);
+        $sourceDiskName = (string) ($task->source_disk ?: 'dl');
+        if ($signer->isRemoteDisk($sourceDiskName)) {
+            $directUrl = $signer->signFileUrl($task->source_path, $sourceDiskName, 240);
+            return redirect()->away($directUrl);
+        }
+
+        $disk = $this->local->sourceDisk($task);
 
         if (! $disk->exists($task->source_path)) {
             $this->local->fail($task, 'فایل ویدیوی خام روی سرور پیدا نشد.');
@@ -163,7 +170,8 @@ class LocalProcessorController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
-        $task = $this->local->fail($task, (string) $request->input('error', $request->input('message', '')));
+        $errorMsg = (string) $request->input('error', $request->input('error_message', $request->input('message', '')));
+        $task = $this->local->fail($task, $errorMsg ?: 'پردازش توسط کاربر لغو شد.');
 
         return response()->json([
             'status' => $task->uiStatus(),
@@ -408,6 +416,22 @@ class LocalProcessorController extends Controller
             ], 200);
         }
 
+        // Direct upload to storage host (bypassing backend)
+        if ($request->boolean('direct') || $request->input('direct') === 'true' || $request->input('direct') === 1) {
+            try {
+                $manifest = (array) $request->input('manifest', []);
+                $result = $this->ingestor->ingestDirect($task, $manifest);
+                $this->local->complete($task);
+
+                return response()->json(array_merge($result, ['complete' => true]), 200);
+            } catch (\Throwable $e) {
+                Log::error('Direct bundleComplete failed: ' . $e->getMessage());
+                $this->local->fail($task, 'خطا در ثبت نهایی بسته: ' . $e->getMessage());
+
+                return response()->json(['message' => 'خطا در ثبت نهایی بسته.'], 500);
+            }
+        }
+
         $chunksDir = $this->chunksDir($task);
         if (is_dir($chunksDir)) {
             $parts = glob($chunksDir . DIRECTORY_SEPARATOR . '*.part') ?: [];
@@ -547,6 +571,53 @@ class LocalProcessorController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
+        // Direct upload to storage host (bypassing backend)
+        if ($request->boolean('direct') || $request->input('direct') === 'true' || $request->input('direct') === 1) {
+            $rawByteSize = (int) $request->input('size', 0);
+            $diskName = (string) ($task->storage_disk ?: 'dl');
+            if ($task->video) {
+                $task->video->update([
+                    'disk' => $diskName,
+                    'path' => $task->source_path,
+                    'size' => $rawByteSize > 0 ? $rawByteSize : $task->video->size,
+                    'status' => 'processing',
+                    'progress' => 30,
+                ]);
+
+                try {
+                    $oldRaws = \App\Models\Video::query()
+                        ->where('videoable_id', $task->video->videoable_id)
+                        ->where('videoable_type', $task->video->videoable_type)
+                        ->where('type', 'raw')
+                        ->where('id', '!=', $task->video->id)
+                        ->get();
+                    foreach ($oldRaws as $oldRaw) {
+                        if ($oldRaw->disk && $oldRaw->path) {
+                            try {
+                                \Illuminate\Support\Facades\Storage::disk($oldRaw->disk)->delete($oldRaw->path);
+                            } catch (\Throwable $e) {}
+                        }
+                        $oldRaw->delete();
+                    }
+                } catch (\Throwable $cleanEx) {}
+            }
+
+            $task->update([
+                'phase' => 'encoding',
+                'upload_progress' => 0,
+                'encode_progress' => 0,
+                'status' => LocalProcessTask::STATUS_PROCESSING,
+            ]);
+
+            return response()->json([
+                'complete' => true,
+                'message' => 'ویدیوی خام با موفقیت مستقیم روی هاست ذخیره شد.',
+                'size' => $rawByteSize,
+                'disk' => $diskName,
+                'path' => $task->source_path,
+            ], 200);
+        }
+
         $dir = $this->rawChunksDir($task);
         $cached = \Illuminate\Support\Facades\Cache::get("local_raw_token_{$task->public_id}");
         $total = (int) ($cached['total'] ?? 0);
@@ -628,6 +699,26 @@ class LocalProcessorController extends Controller
                     'status' => 'processing',
                     'progress' => 30,
                 ]);
+
+                // Clean up previous raw files for this episode/course
+                try {
+                    $oldRaws = \App\Models\Video::query()
+                        ->where('videoable_id', $task->video->videoable_id)
+                        ->where('videoable_type', $task->video->videoable_type)
+                        ->where('type', 'raw')
+                        ->where('id', '!=', $task->video->id)
+                        ->get();
+                    foreach ($oldRaws as $oldRaw) {
+                        if ($oldRaw->disk && $oldRaw->path) {
+                            try {
+                                \Illuminate\Support\Facades\Storage::disk($oldRaw->disk)->delete($oldRaw->path);
+                            } catch (\Throwable $delEx) {}
+                        }
+                        $oldRaw->delete();
+                    }
+                } catch (\Throwable $cleanEx) {
+                    \Illuminate\Support\Facades\Log::warning("Failed cleaning old raw videos: " . $cleanEx->getMessage());
+                }
             }
 
             $task->update([

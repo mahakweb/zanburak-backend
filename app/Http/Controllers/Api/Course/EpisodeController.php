@@ -24,7 +24,7 @@ class EpisodeController extends Controller
             return response()->json(['error' => 'Not found'], 404);
         }
 
-        $user = auth('api')->user();
+        $user = auth('sanctum')->user() ?: auth('api')->user() ?: auth('web')->user() ?: auth()->user();
         $availabilityService = app(CourseAvailabilityService::class);
         $playBlock = $availabilityService->assertEpisodeViewable($episode, $user);
 
@@ -60,8 +60,6 @@ class EpisodeController extends Controller
                 'course_availability' => $courseBrief->availability,
             ], 403);
         }
-
-        $user = auth('api')->user();
 
         $userCanSeeCourse = false;
         if ($user) {
@@ -129,7 +127,18 @@ class EpisodeController extends Controller
         // Expose only the stream video id for frontend tracking without leaking full videos relation
         $episode->stream_video_id = $streamVideo?->id;
 
-        $canSeeEpisodeContent = (bool) $user && ((int) $episode->lock === 0 || $userCanSeeCourse);
+        $userCanWatch = app(CourseAvailabilityService::class)->userCanWatchEpisodeContent($user, $episode);
+        $canSeeEpisodeContent = $userCanWatch;
+
+        $episode->stream_url = null;
+        if ($userCanWatch && $streamVideo && !empty($streamVideo->path)) {
+            $streamPath = parse_url($streamVideo->path, PHP_URL_PATH) ?: $streamVideo->path;
+            $streamDisk = $streamVideo->disk ?: 'static';
+            $signer = app(\App\Services\Video\VideoUrlSigner::class);
+            if ($signer->isRemoteDisk($streamDisk)) {
+                $episode->stream_url = $signer->signHlsStreamUrl($streamPath, $streamDisk);
+            }
+        }
 
         // Map attachments only for users who can watch this episode
         if ($episode->relationLoaded('attachs') && $episode->attachs) {
@@ -396,6 +405,15 @@ class EpisodeController extends Controller
 
             $disk = $video->disk;
             $path = parse_url($video->path, PHP_URL_PATH);
+
+            $signer = app(\App\Services\Video\VideoUrlSigner::class);
+            if ($signer->isRemoteDisk($disk)) {
+                $downloadUrl = $signer->signFileUrl($path, $disk, null, [
+                    'attachment' => true,
+                    'filename' => basename($path),
+                ]);
+                return redirect()->away($downloadUrl);
+            }
 
             if (!Storage::disk($disk)->exists($path)) {
                 return response()->json(['message' => 'File not found'], 404);

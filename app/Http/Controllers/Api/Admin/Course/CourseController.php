@@ -626,7 +626,7 @@ class CourseController extends Controller
         $this->authorizeCourse($course, 'view');
 
         $publishService = EpisodePublishService::for(auth()->user());
-        $sections = $course->section?->load(['episode.latestPublishReview.actor']) ?? collect([]);
+        $sections = $course->section?->load(['episode.latestPublishReview.actor', 'episode.videos']) ?? collect([]);
 
         $sections = $sections->map(function ($section) use ($publishService) {
             return [
@@ -642,7 +642,36 @@ class CourseController extends Controller
                 'end_date' => $section->end_date,
                 'status' => $section->status,
                 'episodes' => $section->episode->sortBy('order')->values()->map(function ($episode) use ($publishService) {
-                    return array_merge($episode->toArray(), $publishService->serializeEpisode($episode));
+                    $downloadQualities = $episode->videos
+                        ->where('type', 'download')
+                        ->pluck('quality')
+                        ->filter()
+                        ->map(fn($q) => (int) $q)
+                        ->unique()
+                        ->sortDesc()
+                        ->values()
+                        ->all();
+
+                    $streamQualities = $episode->videos
+                        ->where('type', 'stream')
+                        ->pluck('quality')
+                        ->filter()
+                        ->map(fn($q) => (int) $q)
+                        ->unique()
+                        ->sortDesc()
+                        ->values()
+                        ->all();
+
+                    $qualities = !empty($downloadQualities) ? $downloadQualities : $streamQualities;
+                    $rawVideo = $episode->videos->where('type', 'raw')->first();
+
+                    return array_merge($episode->toArray(), $publishService->serializeEpisode($episode), [
+                        'qualities' => $qualities,
+                        'download_qualities' => $downloadQualities,
+                        'stream_qualities' => $streamQualities,
+                        'has_video' => $episode->videos->isNotEmpty(),
+                        'video_status' => $rawVideo?->status ?? ($episode->videos->isNotEmpty() ? 'processed' : null),
+                    ]);
                 })->all(),
                 'created_at' => $section->created_at,
                 'updated_at' => $section->updated_at,
@@ -913,6 +942,16 @@ class CourseController extends Controller
 
         $this->authorizeCourse($course, 'update');
 
+        $titleRules = ['required', 'min:10', 'max:255'];
+        if (trim((string)$request->input('title')) !== trim((string)$course->title)) {
+            $titleRules[] = Rule::unique('courses', 'title')->ignore($course->id);
+        }
+
+        $englishTitleRules = ['required', 'min:10', 'max:255', 'regex:/^[~`!@#$%^&*()_+=[\]\\{}|;":",.\/<>?a-zA-Z0-9- ]+$/'];
+        if (trim((string)$request->input('english_title')) !== trim((string)$course->english_title)) {
+            $englishTitleRules[] = Rule::unique('courses', 'english_title')->ignore($course->id);
+        }
+
         $validator = Validator::make($request->all(), [
             'status_id' => ['required', 'exists:statuses,id'],
             'level_id' => ['required', 'exists:levels,id'],
@@ -921,8 +960,8 @@ class CourseController extends Controller
             'paths' => ['nullable', 'array'],
             'paths.*' => ['exists:paths,id'],
             'tags' => ['nullable', 'array'],
-            'title' => ['required', 'min:10', 'max:255', Rule::unique('courses', 'title')->ignore($course->id)],
-            'english_title' => ['required', 'min:10', 'max:255', 'regex:/^[~`!@#$%^&*()_+=[\]\\{}|;":",.\/<>?a-zA-Z0-9- ]+$/', Rule::unique('courses', 'english_title')->ignore($course->id)],
+            'title' => $titleRules,
+            'english_title' => $englishTitleRules,
             'short_description' => ['required', 'min:10'],
             'description' => ['required', 'min:10'],
             'meta_keywords' => [

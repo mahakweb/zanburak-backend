@@ -1,18 +1,16 @@
-﻿# Zanburak Backend Deploy - Configuration
+# Zanburak Backend Deploy - Configuration
 # Edit this file with your server details.
 
 @{
     # -- SSH ------------------------------------------------------------------
-    SshHost    = '87.107.12.60'
-    SshPort    = 9011
+    SshHost    = '87.107.1.15'
+    SshPort    = 22
     SshUser    = 'root'
     SshPass    = 'Milad@4970'
     SshKeyPath = ''   # Optional: SSH private key path (password auth skipped if set)
     # PuTTY prefers RSA host key; include both so fingerprint format / algo preference won't break deploy.
     SshHostKey = @(
-        'SHA256:7AnKcyOWmmrV4VnkAd9lcR7wjtbyD9hnW2Ksn0Mz3BI'   # RSA (what plink/pscp use)
-        'SHA256:4WVRbNgj03rsMUNIJ9hng7p+1idgQDedvgu6gbuyQ5k'   # ED25519
-        'SHA256:7+nQy5Fk0Y+ie8NJSFFx3cERSpkSD5VUU0+WmSL4ZD8'   # ECDSA
+        'SHA256:dt+8V4O0YM56kBKJOEvw7DZ4r7o5oQqr8q3jnh33M2Y'   # RSA (what plink/pscp use)
     )
 
     # -- Server paths ---------------------------------------------------------

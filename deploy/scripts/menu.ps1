@@ -184,6 +184,7 @@ function Show-MainMenu {
         Write-MenuItem '24' 'Restart services'
         Write-MenuItem '25' 'Service status'
         Write-MenuItem '26' 'Manage single service (start/stop/restart/status/log)'
+        Write-MenuItem '27' 'Sync local .env to server (auto-converts to production)'
         Write-Host ''
 
         Write-MenuItem '0' 'Exit'
@@ -317,6 +318,9 @@ function Show-MainMenu {
             }
             '26' {
                 Show-ServiceDetailMenu
+            }
+            '27' {
+                Invoke-SafeAction -Action { Sync-RemoteEnv }
             }
 
             default {

@@ -1021,6 +1021,7 @@ class MessengerController extends Controller
             'show_last_seen' => 'sometimes|boolean',
             'show_phone' => 'sometimes|boolean',
             'show_email' => 'sometimes|boolean',
+            'show_profile_chat' => 'sometimes|boolean',
             'privacy' => 'sometimes|array',
             'privacy.last_seen' => 'sometimes|array',
             'privacy.last_seen.rule' => 'sometimes|string|in:everybody,contacts,nobody',
@@ -1164,6 +1165,7 @@ class MessengerController extends Controller
             'show_last_seen' => ($privacy['last_seen']['rule'] ?? 'everybody') !== 'nobody',
             'show_phone' => ($privacy['phone']['rule'] ?? 'nobody') !== 'nobody',
             'show_email' => $settings->show_email,
+            'show_profile_chat' => (bool) ($settings->show_profile_chat ?? true),
             'privacy' => $privacy,
         ];
     }

@@ -320,6 +320,31 @@ class LocalProcessService
         $options = $task->options ?? [];
         $appBase = rtrim($apiBaseUrl, '/') . '/local-processor';
 
+        $rawUploaded = false;
+        try {
+            $rawDisk = (string) ($task->source_disk ?: $task->storage_disk ?: 'dl');
+            if (config("filesystems.disks.{$rawDisk}")) {
+                $rawUploaded = \Illuminate\Support\Facades\Storage::disk($rawDisk)->exists($task->source_path);
+            }
+        } catch (\Throwable $e) {
+            $rawUploaded = false;
+        }
+
+        $isReprocess = (bool) ($rawUploaded || ($video && in_array($video->status, ['processed', 'completed', 'uploaded'], true)));
+
+        $diskName = (string) ($task->storage_disk ?: 'dl');
+        $baseUrl = config("filesystems.disks.{$diskName}.url") ?: 'https://dl.zanburak.ir';
+        $secret = (string) (config('services.video.stream_secret') ?: env('VIDEO_STREAM_SECRET', env('STATIC_DEPLOY_SECRET', 'uftj30zp4skhe6b7ngl18qymiv9rcxao5wd2')));
+
+        $directGatewayUrl = rtrim($baseUrl, '/') . '/index.php';
+        $now = (string) time();
+
+        $bundleTarget = 'bundle';
+        $bundleSig = hash_hmac('sha256', "{$now}\n{$bundleTarget}", $secret);
+
+        $rawTarget = ltrim(str_replace('\\', '/', (string) $task->source_path), '/');
+        $rawSig = hash_hmac('sha256', "{$now}\n{$rawTarget}", $secret);
+
         return [
             'public_id' => $task->public_id,
             'video_id' => (int) $task->video_id,
@@ -328,6 +353,14 @@ class LocalProcessService
             'access_token' => $accessToken,
             'api_base_url' => rtrim($apiBaseUrl, '/'),
             'source_url' => "{$appBase}/source",
+            'direct_raw_url' => $directGatewayUrl,
+            'direct_raw_target' => $rawTarget,
+            'direct_raw_ts' => $now,
+            'direct_raw_sig' => $rawSig,
+            'direct_bundle_url' => $directGatewayUrl,
+            'direct_bundle_target' => $bundleTarget,
+            'direct_bundle_ts' => $now,
+            'direct_bundle_sig' => $bundleSig,
             'raw_start_url' => "{$appBase}/raw/start",
             'raw_chunk_url' => "{$appBase}/raw/chunk",
             'raw_complete_url' => "{$appBase}/raw/complete",
@@ -337,6 +370,8 @@ class LocalProcessService
             'fail_url' => "{$appBase}/fail",
             'watermark_image_url' => ! empty($options['watermark_image_path']) ? "{$appBase}/watermark?access_token={$accessToken}" : null,
             'storage_disk' => (string) $task->storage_disk,
+            'raw_uploaded' => $rawUploaded,
+            'is_reprocess' => $isReprocess,
             'outputs' => array_values($options['outputs'] ?? ['stream']),
             'stream_qualities' => array_values($options['stream_qualities'] ?? []),
             'download_qualities' => array_values($options['download_qualities'] ?? []),

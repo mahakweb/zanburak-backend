@@ -16,6 +16,7 @@ KEY=$(
         | cut -d= -f2- \
         | tr -d '"' \
         | tr -d "'" \
+        | tr -d '\r' \
         | xargs
 )
 

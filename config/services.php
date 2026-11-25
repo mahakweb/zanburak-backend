@@ -66,4 +66,11 @@ return [
         'redirect' => env('YAHOO_CALLBACK_URL'),
     ],
 
+    'video' => [
+        'stream_secret' => env('VIDEO_STREAM_SECRET', env('STATIC_DEPLOY_SECRET', 'uftj30zp4skhe6b7ngl18qymiv9rcxao5wd2')),
+        'stream_expire_minutes' => (int) env('VIDEO_STREAM_EXPIRE_MINUTES', 120),
+        'download_expire_minutes' => (int) env('VIDEO_DOWNLOAD_EXPIRE_MINUTES', 180),
+        'force_local' => (bool) env('VIDEO_FORCE_LOCAL', false),
+    ],
+
 ];

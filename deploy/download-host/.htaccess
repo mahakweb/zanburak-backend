@@ -1,0 +1,45 @@
+# ==============================================================================
+# Zanburak Download Host .htaccess
+# Protects media assets, handles signed media-stream routes, and configures CORS
+# ==============================================================================
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteBase /
+
+    # 1. Route signed media-stream URLs directly to index.php
+    RewriteRule ^media-stream/([^/]+)/([^/]+)/(.*)$ index.php?stream=1&token=$1&expires=$2&path=$3 [QSA,L]
+
+    # 2. Block direct unauthenticated access to video & download directories
+    # Any direct attempt to load /stream/..., /download/..., /trailer/..., /raw/...
+    # without going through /media-stream/... or with a valid token query is blocked.
+    RewriteCond %{REQUEST_URI} ^/(stream|trailer|download|raw)/ [NC]
+    RewriteCond %{QUERY_STRING} !(^|&)token= [NC]
+    RewriteRule ^(.*)$ index.php?stream=1&blocked=1&path=$1 [QSA,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    # Dynamic Origin reflection:
+    # If the browser sends an Origin header (e.g. http://localhost:3000 or https://zanburak.ir),
+    # reflect that exact origin back and allow credentials, so withCredentials mode NEVER fails!
+    SetEnvIfNoCase Origin "(.+)" CORS_ORIGIN=$1
+    Header always set Access-Control-Allow-Origin "%{CORS_ORIGIN}e" env=CORS_ORIGIN
+    Header always set Access-Control-Allow-Credentials "true" env=CORS_ORIGIN
+
+    # Fallback to wildcard ONLY if no Origin header was sent
+    Header set Access-Control-Allow-Origin "*" env=!CORS_ORIGIN
+
+    Header always set Access-Control-Allow-Methods "GET, HEAD, POST, OPTIONS"
+    Header always set Access-Control-Allow-Headers "Origin, Range, X-Requested-With, Content-Type, Accept, X-Zanburak-Player, Authorization"
+    Header always set Access-Control-Expose-Headers "Content-Length, Content-Range, Accept-Ranges, Content-Disposition"
+</IfModule>
+
+# MIME type declarations for video & HLS formats
+<IfModule mod_mime.c>
+    AddType application/vnd.apple.mpegurl .m3u8
+    AddType video/mp2t .ts
+    AddType application/octet-stream .key
+    AddType video/mp4 .mp4
+    AddType video/webm .webm
+    AddType text/vtt .vtt
+</IfModule>

@@ -428,7 +428,8 @@ class PaymentService
                     $user,
                     "دوره «{$courses[0]->title}» با موفقیت برای شما فعال شد.",
                     frontendUrl("course/{$courses[0]->slug}"),
-                    'مشاهده دوره'
+                    'مشاهده دوره',
+                    $courses[0]
                 ));
             } else {
                 // چند دوره
@@ -437,7 +438,8 @@ class PaymentService
                     $user,
                     count($courses) . " دوره با موفقیت برای شما فعال شد: {$courseTitles}",
                     frontendUrl('panel/courses'),
-                    'مشاهده دوره‌ها'
+                    'مشاهده دوره‌ها',
+                    $courses[0] ?? null
                 ));
             }
         }
@@ -940,12 +942,35 @@ class PaymentService
             return [];
         }
 
+        $trackingCode = $callbackData['trackingCode']
+            ?? $callbackData['tracking_code']
+            ?? $callbackData['trackingcode']
+            ?? $callbackData['saleTrackingCode']
+            ?? $payment->tracking_number
+            ?? $payment->resnumber
+            ?? null;
+
+        $providerId = $callbackData['providerId']
+            ?? $callbackData['provider_id']
+            ?? $payment->uuid;
+
+        // digipay_type: 11 (IPG/UPG), 13 (BNPL), 5 (Credit)
+        $rawType = $callbackData['type'] ?? $callbackData['digipay_type'] ?? null;
+        $ticketType = $rawType !== null ? (int) $rawType : 11;
+
+        $result = $callbackData['result']
+            ?? $callbackData['payment_result']
+            ?? $callbackData['status']
+            ?? null;
+
+        $amount = $callbackData['amount'] ?? null;
+
         return [
-            'trackingCode' => $callbackData['trackingCode'] ?? null,
-            'providerId' => $callbackData['providerId'] ?? $payment->uuid,
-            'type' => $callbackData['type'] ?? null,
-            'result' => $callbackData['result'] ?? null,
-            'callback_amount' => $callbackData['amount'] ?? null,
+            'trackingCode' => $trackingCode,
+            'providerId' => $providerId,
+            'type' => $ticketType,
+            'result' => $result,
+            'callback_amount' => $amount,
         ];
     }
 

@@ -68,11 +68,48 @@ class LocalBundleIngestor
             throw new LocalProcessException('برای این وظیفه خروجی معتبری تعریف نشده است.', 422);
         }
 
-        $this->processZip($zipPath, fn (ZipArchive $zip) => $this->extract($zip, $plan, $disk, $remotePaths));
+        $signer = app(\App\Services\Video\VideoUrlSigner::class);
+        $isRemote = $signer->isRemoteDisk($diskName);
+
+        $deployed = false;
+        if ($isRemote) {
+            $deployed = $this->deployBundleViaHttpUnpack($zipPath, $diskName);
+        }
+
+        if (! $deployed) {
+            $this->processZip($zipPath, fn (ZipArchive $zip) => $this->extract($zip, $plan, $disk, $remotePaths));
+        }
 
         $this->publish($task, $plan, $remotePaths, $diskName);
 
         Log::info('Local bundle ingested', [
+            'task' => $task->public_id,
+            'video_id' => $task->video_id,
+            'disk' => $diskName,
+            'types' => array_keys($plan['outputs']),
+        ]);
+
+        return [
+            'status' => 'processed',
+            'video_id' => (int) $task->video_id,
+            'outputs' => array_keys($plan['outputs']),
+            'storage_disk' => $diskName,
+        ];
+    }
+
+    /**
+     * When the desktop app uploads and unpacks the bundle DIRECTLY to the download host,
+     * no files pass through Laravel. This method only registers the outputs in the database.
+     */
+    public function ingestDirect(LocalProcessTask $task, array $manifest = []): array
+    {
+        $diskName = (string) ($task->storage_disk ?: 'dl');
+        $remotePaths = (array) ($task->remote_paths ?? []);
+        $plan = $this->plan($task, $manifest, $remotePaths);
+
+        $this->publish($task, $plan, $remotePaths, $diskName);
+
+        Log::info('Direct bundle published to DB', [
             'task' => $task->public_id,
             'video_id' => $task->video_id,
             'disk' => $diskName,
@@ -308,12 +345,32 @@ class LocalBundleIngestor
             }
         }
 
-        // Replace this videoable's previous outputs with the local ones.
-        Video::query()
+        // Replace this videoable's previous outputs with the local ones and delete old files.
+        $oldOutputs = Video::query()
             ->where('videoable_id', $raw->videoable_id)
             ->where('videoable_type', $raw->videoable_type)
             ->whereIn('type', ['stream', 'download', 'trailer'])
-            ->delete();
+            ->get();
+
+        foreach ($oldOutputs as $old) {
+            try {
+                if ($old->disk && $old->path) {
+                    $disk = Storage::disk($old->disk);
+                    if ($disk->exists($old->path)) {
+                        $disk->delete($old->path);
+                    }
+                    if (in_array($old->type, ['stream', 'trailer'], true)) {
+                        $dir = dirname((string) $old->path);
+                        if ($dir && $dir !== '.' && $dir !== '/') {
+                            $disk->deleteDirectory($dir);
+                        }
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not delete old video output file: {$old->path} on {$old->disk}: " . $e->getMessage());
+            }
+            $old->delete();
+        }
 
         $rows = [];
         foreach ($plan['outputs'] as $key => $path) {
@@ -394,5 +451,61 @@ class LocalBundleIngestor
         fclose($handle);
 
         return $magic === "PK\x03\x04" || $magic === "PK\x05\x06";
+    }
+
+    private function deployBundleViaHttpUnpack(string $zipPath, string $diskName): bool
+    {
+        $baseUrl = config("filesystems.disks.{$diskName}.url");
+        if (empty($baseUrl)) {
+            return false;
+        }
+
+        $secret = (string) (config('services.video.stream_secret') ?: env('STATIC_DEPLOY_SECRET', 'uftj30zp4skhe6b7ngl18qymiv9rcxao5wd2'));
+        $unpackUrl = rtrim($baseUrl, '/') . '/index.php';
+        $ts = (string) time();
+        $target = 'bundle';
+        $sig = hash_hmac('sha256', "{$ts}\n{$target}", $secret);
+
+        if (! function_exists('curl_init')) {
+            return false;
+        }
+
+        $ch = curl_init($unpackUrl);
+        $cfile = new \CURLFile($zipPath, 'application/zip', 'bundle.zip');
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => [
+                'target' => $target,
+                'ts' => $ts,
+                'sig' => $sig,
+                'archive' => $cfile,
+            ],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 300,
+            CURLOPT_CONNECTTIMEOUT => 15,
+        ]);
+
+        $body = curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+
+        if ($body === false || $code < 200 || $code >= 300) {
+            Log::warning('Bundle HTTP deploy failed, falling back to storage disk: ' . ($err ?: (string) $body));
+            return false;
+        }
+
+        $json = json_decode((string) $body, true);
+        if (! is_array($json) || empty($json['ok'])) {
+            Log::warning('Bundle HTTP deploy rejected: ' . (string) $body);
+            return false;
+        }
+
+        Log::info('Bundle deployed via fast HTTP unpack on storage host', [
+            'disk' => $diskName,
+            'files' => $json['files'] ?? null,
+        ]);
+
+        return true;
     }
 }

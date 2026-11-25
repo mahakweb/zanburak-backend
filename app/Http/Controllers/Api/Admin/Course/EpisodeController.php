@@ -100,6 +100,28 @@ class EpisodeController extends Controller
             $videoId = $rawVideo->id;
         }
 
+        $downloadQualities = $episode->videos
+            ->where('type', 'download')
+            ->pluck('quality')
+            ->filter()
+            ->map(fn($q) => (int) $q)
+            ->unique()
+            ->sortDesc()
+            ->values()
+            ->all();
+
+        $streamQualities = $episode->videos
+            ->where('type', 'stream')
+            ->pluck('quality')
+            ->filter()
+            ->map(fn($q) => (int) $q)
+            ->unique()
+            ->sortDesc()
+            ->values()
+            ->all();
+
+        $availableQualities = !empty($downloadQualities) ? $downloadQualities : $streamQualities;
+
         // Get episode attachment data
         $rowAttach = $episode->attachs->first();
         $attach = $rowAttach ? $this->mapAttachRecord($rowAttach) : null;
@@ -123,6 +145,10 @@ class EpisodeController extends Controller
                 'video_status' => $videoStatus,
                 'video_id' => $videoId,
                 'video_progress' => $rawVideo?->progress,
+                'stream_qualities' => $streamQualities,
+                'download_qualities' => $downloadQualities,
+                'qualities' => $availableQualities,
+                'has_stream' => $episode->videos->where('type', 'stream')->isNotEmpty(),
                 'attach' => $attach,
                 'attachs' => $attachs,
             ], EpisodePublishService::for(auth()->user())->serializeEpisode($episode, true)),
@@ -194,9 +220,24 @@ class EpisodeController extends Controller
     {
         $this->authorizeCourse($course, 'view');
 
+        $episode = Episode::find($request->input('episode_id'));
+        $titleRules = ['required', 'min:5', 'max:255'];
+        if ($episode && trim((string)$request->input('title')) !== trim((string)$episode->title)) {
+            $titleRules[] = Rule::unique('episodes', 'title')->where(function ($query) use ($request) {
+                return $query->where('section_id', $request->input('section_id'));
+            })->ignore($episode->id);
+        }
+
+        $englishTitleRules = ['required', 'min:5', 'max:255', 'regex:/^[~`!@#$%^&*()_+=[\]\\{}|;":",.\/<>?a-zA-Z0-9- ]+$/'];
+        if ($episode && trim((string)$request->input('english_title')) !== trim((string)$episode->english_title)) {
+            $englishTitleRules[] = Rule::unique('episodes', 'english_title')->where(function ($query) use ($request) {
+                return $query->where('section_id', $request->input('section_id'));
+            })->ignore($episode->id);
+        }
+
         $validator = Validator::make($request->all(), [
-            'title' => ['required', 'min:5', 'max:255'],
-            'english_title' => ['required', 'min:5', 'max:255', 'regex:/^[~`!@#$%^&*()_+=[\]\\{}|;":",.\/<>?a-zA-Z0-9- ]+$/'],
+            'title' => $titleRules,
+            'english_title' => $englishTitleRules,
             'description' => ['nullable'],
             'meta_keywords' => [
                 'nullable',

@@ -10,10 +10,11 @@ class FirstPurchaseListener
     {
         // اولین خرید توسط Mission\Purchases\FirstPurchaseListener روی PurchaseEvent انجام می‌شود.
         // اینجا فقط امتیاز هر خرید از ماموریت course-purchase خوانده می‌شود.
+        $title = $event->course?->title ?? 'دوره آموزشی';
         award_mission_exp(
             $event->user,
             'course-purchase',
-            "خرید دوره: {$event->course->title}"
+            "خرید دوره: {$title}"
         );
         upgrade_mission_for_user($event->user->id, 'course-purchase', 1, 1, false);
     }

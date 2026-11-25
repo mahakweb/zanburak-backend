@@ -9,6 +9,7 @@ use App\Support\PaymentGatewayMetadata;
 use App\Models\Payment;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class PaymentController extends Controller
@@ -416,6 +417,25 @@ class PaymentController extends Controller
     {
         try {
             $payment = Payment::where('uuid', $uuid)->firstOrFail();
+
+            // Extract callback data comprehensively (query params, POST data, and raw JSON payload)
+            $rawContent = $request->getContent();
+            $rawJson = !empty($rawContent) ? json_decode($rawContent, true) : null;
+            $callbackData = array_merge(
+                $request->query(),
+                $request->post(),
+                is_array($rawJson) ? $rawJson : [],
+                $request->all()
+            );
+
+            Log::info('Payment callback received', [
+                'payment_id' => $payment->id,
+                'uuid' => $payment->uuid,
+                'driver' => $payment->driver,
+                'method' => $request->method(),
+                'callback_keys' => array_keys($callbackData),
+                'callback_data' => $callbackData,
+            ]);
             
             // آپدیت PaymentAttempt قبل از تایید
             $attempt = $payment->attempts()
@@ -425,12 +445,19 @@ class PaymentController extends Controller
 
             if ($attempt) {
                 $attempt->update([
-                    'response_payload' => json_encode($request->all()),
+                    'response_payload' => $callbackData,
                 ]);
             }
 
             // تایید پرداخت (حالا خودکار تشخیص می‌دهد wallet یا cart)
-            $result = $this->service->verify($payment, $request->all());
+            $result = $this->service->verify($payment, $callbackData);
+
+            Log::info('Payment verify completed', [
+                'payment_id' => $payment->id,
+                'uuid' => $payment->uuid,
+                'status' => $result['status'] ?? null,
+                'result' => $result,
+            ]);
 
             // آپدیت وضعیت PaymentAttempt
             if ($attempt) {
@@ -453,6 +480,12 @@ class PaymentController extends Controller
 
             return redirect(env("FRONT_APP_URL") . "/payment/receipt/{$payment->uuid}");
         } catch (\Exception $exception) {
+            Log::error('Payment callback exception', [
+                'uuid' => $uuid,
+                'error' => $exception->getMessage(),
+                'trace' => $exception->getTraceAsString(),
+            ]);
+
             // در صورت خطا، سعی کنیم payment را پیدا کنیم
             try {
                 $payment = Payment::where('uuid', $uuid)->first();
@@ -476,12 +509,10 @@ class PaymentController extends Controller
         $user = auth('api')->user();
 
         if ($user->id == $payment->user_id) {
-            if ($payment->visited_at) {
-                return response()->json(['message' => 'Unknown error'], 400);
+            if (!$payment->visited_at) {
+                $payment->visited_at = now();
+                $payment->save();
             }
-
-            $payment->visited_at = now();
-            $payment->save();
 
             $paymentDetail = [
                 'id'              => $payment->id,

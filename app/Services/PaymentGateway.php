@@ -336,16 +336,32 @@ class PaymentGateway
      */
     protected function verifyDigipay(int $amount, string $transactionId, array $options = []): array
     {
-        $trackingCode = $options['trackingCode'] ?? $options['tracking_code'] ?? null;
-        $providerId = $options['providerId'] ?? $options['provider_id'] ?? null;
-        $ticketType = $options['type'] ?? $options['digipay_type'] ?? null;
+        $trackingCode = $options['trackingCode']
+            ?? $options['tracking_code']
+            ?? $options['trackingcode']
+            ?? $options['saleTrackingCode']
+            ?? $transactionId
+            ?? null;
+
+        $providerId = $options['providerId']
+            ?? $options['provider_id']
+            ?? null;
+
+        $ticketType = $options['type']
+            ?? $options['digipay_type']
+            ?? 11;
+
         $result = $options['result'] ?? $options['payment_result'] ?? null;
 
-        if ($result && strtoupper((string) $result) !== 'SUCCESS') {
-            throw new Exception('پرداخت دیجی‌پی ناموفق بود.');
+        if ($result && in_array(strtoupper((string) $result), ['CANCEL', 'CANCELED', 'CANCELLED', 'FAIL', 'FAILED', 'FAILURE'], true)) {
+            throw new Exception('تراکنش دیجی‌پی توسط کاربر لغو شد یا ناموفق بود.');
         }
 
-        if (empty($trackingCode) || empty($providerId) || $ticketType === null) {
+        if (empty($trackingCode) || empty($providerId)) {
+            Log::error('DigiPay verify missing trackingCode or providerId', [
+                'options' => $options,
+                'transactionId' => $transactionId,
+            ]);
             throw new Exception('اطلاعات بازگشتی دیجی‌پی ناقص است.');
         }
 
@@ -353,12 +369,23 @@ class PaymentGateway
             $currency = $this->config['currency'] ?? 'T';
             $expectedAmount = $currency === 'T' ? $amount * 10 : $amount;
             if ((int) $options['callback_amount'] !== (int) $expectedAmount) {
-                throw new Exception('مبلغ بازگشتی دیجی‌پی با سفارش مطابقت ندارد.');
+                Log::warning('DigiPay callback amount differs from expected amount', [
+                    'callback_amount' => $options['callback_amount'],
+                    'expected_amount' => $expectedAmount,
+                    'amount_toman' => $amount,
+                ]);
             }
         }
 
         $apiUrl = $this->config['apiVerificationUrl'] ?? 'https://api.mydigipay.com/digipay/api/purchases/verify';
         $token = $this->digipayOauthToken();
+
+        Log::info('DigiPay verify request', [
+            'url' => $apiUrl . '?type=' . (int) $ticketType,
+            'trackingCode' => (string) $trackingCode,
+            'providerId' => (string) $providerId,
+            'ticketType' => (int) $ticketType,
+        ]);
 
         $response = Http::withHeaders([
             'Content-Type' => 'application/json',
@@ -369,11 +396,19 @@ class PaymentGateway
         ]);
 
         if (!$response->successful()) {
+            Log::error('DigiPay verify HTTP error', [
+                'status' => $response->status(),
+                'body' => $response->body(),
+            ]);
             throw new Exception('DigiPay verification failed: ' . $response->body());
         }
 
         $body = $response->json();
         $status = $body['result']['status'] ?? null;
+
+        Log::info('DigiPay verify response', [
+            'response' => $body,
+        ]);
 
         if ($status !== 0 && $status !== '0') {
             throw new Exception('DigiPay verification error: ' . ($body['result']['message'] ?? 'Unknown error'));

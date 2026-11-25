@@ -48,7 +48,8 @@ function Test-ShouldExcludeBackendPath {
         'storage/logs',
         'storage/framework/cache/data',
         'storage/framework/sessions',
-        'storage/framework/views'
+        'storage/framework/views',
+        'bootstrap/cache'
     )
     if ($Mode -eq 'app') {
         $excludeDirs = @('vendor') + $excludeDirs
@@ -545,6 +546,60 @@ function Send-RemoteFile {
     Send-RemoteFileDirect -LocalPath $LocalPath -RemotePath $RemotePath -MaxAttempts $MaxAttempts -ProgressLabel $ProgressLabel -VerifySize
 }
 
+function Update-BackendProductionEnv {
+    $envPath = Join-Path $script:BackendDir '.env'
+    if (-not (Test-Path $envPath)) {
+        throw ".env file not found in $script:BackendDir"
+    }
+
+    $lines = [System.IO.File]::ReadAllLines($envPath)
+    $prodLines = [System.Collections.Generic.List[string]]::new()
+    $hasCors = $false
+
+    foreach ($line in $lines) {
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^APP_ENV=') {
+            $prodLines.Add('APP_ENV=production')
+        }
+        elseif ($trimmed -match '^APP_DEBUG=') {
+            $prodLines.Add('APP_DEBUG=false')
+        }
+        elseif ($trimmed -match '^APP_URL=') {
+            $prodLines.Add('APP_URL=https://api.zanburak.ir')
+        }
+        elseif ($trimmed -match '^FRONT_APP_URL=') {
+            $prodLines.Add('FRONT_APP_URL=https://zanburak.ir')
+        }
+        elseif ($trimmed -match '^CORS_ALLOWED_ORIGINS=') {
+            $hasCors = $true
+            $prodLines.Add('CORS_ALLOWED_ORIGINS=https://zanburak.ir,https://www.zanburak.ir,https://api.zanburak.ir,http://87.107.1.15,http://localhost:3000')
+        }
+        elseif ($trimmed -match '^FFMPEG_BINARIES=') {
+            $prodLines.Add('FFMPEG_BINARIES=/usr/bin/ffmpeg')
+        }
+        elseif ($trimmed -match '^FFPROBE_BINARIES=') {
+            $prodLines.Add('FFPROBE_BINARIES=/usr/bin/ffprobe')
+        }
+        else {
+            $prodLines.Add($line)
+        }
+    }
+
+    if (-not $hasCors) {
+        $prodLines.Insert(6, 'CORS_ALLOWED_ORIGINS=https://zanburak.ir,https://www.zanburak.ir,https://api.zanburak.ir,http://87.107.1.15,http://localhost:3000')
+    }
+
+    $prodContent = ($prodLines -join "`n") + "`n"
+
+    $prodEnvPath = Join-Path $script:BackendDir 'production-env.txt'
+    [System.IO.File]::WriteAllText($prodEnvPath, $prodContent, [System.Text.UTF8Encoding]::new($false))
+
+    $exampleEnvPath = Join-Path $script:BackendDir '.env.example'
+    [System.IO.File]::WriteAllText($exampleEnvPath, $prodContent, [System.Text.UTF8Encoding]::new($false))
+
+    Write-DeployStep "Synchronized production-env.txt and .env.example from local .env"
+}
+
 function Test-BackendProject {
     if (-not (Test-Path $script:BackendDir)) {
         throw "Backend folder not found: $($script:BackendDir)"
@@ -555,9 +610,7 @@ function Test-BackendProject {
     if (-not (Test-Path (Join-Path $script:BackendDir 'composer.lock'))) {
         throw "composer.lock not found in zanburak-backend."
     }
-    if (-not (Test-Path (Join-Path $script:BackendDir 'production-env.txt'))) {
-        throw "production-env.txt not found in zanburak-backend."
-    }
+    Update-BackendProductionEnv
 }
 
 function Get-LocalZipPath {
@@ -918,6 +971,16 @@ function Sync-MeilisearchStartScript {
     finally {
         Remove-Item $tempFile -Force -ErrorAction SilentlyContinue
     }
+}
+
+function Sync-RemoteEnv {
+    Update-BackendProductionEnv
+    $prodEnv = Join-Path $script:BackendDir 'production-env.txt'
+    $c = $script:Config
+    Write-DeployStep "Uploading production .env to server..."
+    Send-RemoteFile -LocalPath $prodEnv -RemotePath "$($c.RemoteDir)/.env"
+    Invoke-RemoteCommand "sed -i 's/\r$//' $($c.RemoteDir)/.env && chown $($c.WebUser):$($c.WebGroup) $($c.RemoteDir)/.env && chmod 660 $($c.RemoteDir)/.env && rm -f $($c.RemoteDir)/bootstrap/cache/*.php && cd $($c.RemoteDir) && php artisan package:discover && php artisan config:clear && php artisan route:cache"
+    Write-DeploySuccess "Server .env synchronized from local .env and cached."
 }
 
 function Get-ServiceDefinition {

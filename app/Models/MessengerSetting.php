@@ -31,6 +31,7 @@ class MessengerSetting extends Model
         'show_last_seen',
         'show_phone',
         'show_email',
+        'show_profile_chat',
         'privacy_last_seen',
         'privacy_online',
         'privacy_profile_photo',
@@ -54,6 +55,7 @@ class MessengerSetting extends Model
         'show_last_seen' => 'boolean',
         'show_phone' => 'boolean',
         'show_email' => 'boolean',
+        'show_profile_chat' => 'boolean',
     ];
 
     public const MEDIA_KEYS = ['photos', 'videos', 'files', 'voice', 'audio'];
@@ -142,6 +144,7 @@ class MessengerSetting extends Model
             'show_last_seen' => true,
             'show_phone' => false,
             'show_email' => false,
+            'show_profile_chat' => true,
             'privacy_last_seen' => 'everybody',
             'privacy_online' => 'everybody',
             'privacy_profile_photo' => 'everybody',
