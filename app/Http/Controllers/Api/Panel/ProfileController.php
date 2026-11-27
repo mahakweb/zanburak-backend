@@ -37,7 +37,6 @@ class ProfileController extends Controller
     public function accessTokens(Request $request)
     {
         $user = $request->user();
-        $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'login_type', 'created_at', 'updated_at')->get();
         $authenticatedToken = $user->currentAccessToken();
 
         if ($authenticatedToken instanceof PersonalAccessToken) {
@@ -49,8 +48,10 @@ class ProfileController extends Controller
                 ->latest('logged_in_at')
                 ->first();
 
+            $sessionId = $request->hasSession() ? $request->session()->getId() : null;
+
             $current_token = [
-                'id' => null,
+                'id' => $sessionId ? 'session:' . $sessionId : null,
                 'name' => $currentLogin?->device ?? $request->userAgent() ?? 'Unknown device',
                 'last_used_at' => now(),
                 'ip' => $currentLogin?->ip_address ?? $request->ip(),
@@ -60,17 +61,14 @@ class ProfileController extends Controller
             ];
         }
 
-        $current_token['ipInfo'] = array_merge(
-            ['countryName' => '', 'countryCode' => '', 'cityName' => '', 'regionName' => ''],
-            collect(IP2LocationLaravel::get($current_token['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName'])->all()
-        );
-        foreach ($access_tokens as $accessToken) {
-            $accessToken['ipInfo'] = array_merge(
-                ['countryName' => '', 'countryCode' => '', 'cityName' => '', 'regionName' => ''],
-                collect(IP2LocationLaravel::get($accessToken['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName'])->all()
-            );
-        }
-        return response()->json(['message' => 'success', 'access_tokens' => $access_tokens, 'current_token' => $current_token], 200);
+        $current_token['ipInfo'] = $this->resolveIpInfo($current_token['ip'] ?? null);
+        $access_tokens = $this->buildSessionsList($user);
+
+        return response()->json([
+            'message' => 'success',
+            'access_tokens' => $access_tokens,
+            'current_token' => $current_token,
+        ], 200);
     }
 
     public function terminateSession(Request $request)
@@ -79,52 +77,72 @@ class ProfileController extends Controller
         $currentUserToken = $user->currentAccessToken();
         $currentTokenCreatedAt = $this->currentAuthenticationCreatedAt($user, $currentUserToken);
 
-        $token_id = $request->input("id");
-        $token = $user->tokens()->where('id', $token_id)->first();
-
+        $token_id = $request->input('id');
         $currentTime = Carbon::now();
         $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
 
-        if ($token) {
-            if ($diffInHours > 6) {
-
-                $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                if ($login) {
-                    $login->update(['logged_out_at' => now()]);
-                }
-
-                $token->delete();
-                $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
-                foreach ($access_tokens as $accessToken) {
-                    $accessToken['country'] = collect(IP2LocationLaravel::get($accessToken['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName']);
-                }
-                return response()->json(['message' => 'success', 'access_tokens' => $access_tokens], 200);
-            } else {
-
-                $tokenCreatedAt = Carbon::parse($token->created_at);
-                if ($tokenCreatedAt > $currentTokenCreatedAt) {
-
-                    $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                    if ($login) {
-                        $login->update(['logged_out_at' => now()]);
-                    }
-
-                    $token->delete();
-                    $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
-                    foreach ($access_tokens as $accessToken) {
-                        $accessToken['country'] = collect(IP2LocationLaravel::get($accessToken['ip']))->only(['countryName', 'countryCode', 'cityName', 'regionName']);
-                    }
-                    return response()->json(['message' => 'success', 'access_tokens' => $access_tokens], 200);
-                } else {
-                    return response()->json(['message' => 'Error: Please use an older session'], 403);
-                }
-
+        if (is_string($token_id) && str_starts_with($token_id, 'session:')) {
+            $sessionId = substr($token_id, strlen('session:'));
+            if ($sessionId === '' || ($request->hasSession() && $sessionId === $request->session()->getId())) {
+                return response()->json(['message' => 'Error: Cannot terminate current session'], 403);
             }
-        } else {
+
+            $session = $user->sessions()->where('id', $sessionId)->first();
+            if (! $session) {
+                return response()->json(['message' => 'Error: Token not found'], 404);
+            }
+
+            $sessionCreatedAt = $session->created_at
+                ? Carbon::parse($session->created_at)
+                : Carbon::createFromTimestamp((int) $session->last_activity);
+
+            if ($diffInHours <= 6 && $sessionCreatedAt <= $currentTokenCreatedAt) {
+                return response()->json(['message' => 'Error: Please use an older session'], 403);
+            }
+
+            UserLogin::where('user_id', $user->id)
+                ->whereNull('token_id')
+                ->whereNull('logged_out_at')
+                ->where('ip_address', $session->ip_address)
+                ->latest('logged_in_at')
+                ->first()
+                ?->update(['logged_out_at' => now()]);
+
+            $session->delete();
+
+            return response()->json([
+                'message' => 'success',
+                'access_tokens' => $this->buildSessionsList($user),
+            ], 200);
+        }
+
+        if (! is_numeric($token_id)) {
             return response()->json(['message' => 'Error: Token not found'], 404);
         }
 
+        $token = $user->tokens()->where('id', (int) $token_id)->first();
+        if (! $token) {
+            return response()->json(['message' => 'Error: Token not found'], 404);
+        }
+
+        $tokenCreatedAt = Carbon::parse($token->created_at);
+        if ($diffInHours <= 6 && $tokenCreatedAt <= $currentTokenCreatedAt) {
+            return response()->json(['message' => 'Error: Please use an older session'], 403);
+        }
+
+        $login = UserLogin::where('token_id', $token->id)->latest()->first();
+        if ($login) {
+            $login->update(['logged_out_at' => now()]);
+        }
+
+        $token->delete();
+
+        return response()->json([
+            'message' => 'success',
+            'access_tokens' => $this->buildSessionsList($user),
+        ], 200);
     }
+
     public function terminateAllSession(Request $request)
     {
         $user = $request->user();
@@ -134,71 +152,116 @@ class ProfileController extends Controller
         $currentTime = Carbon::now();
         $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
 
-        if ($diffInHours > 6) {
-            if ($currentUserToken instanceof PersonalAccessToken) {
-                $tokens = $user->tokens()->whereNot('id', $currentUserToken->id)->get();
-
-                foreach ($tokens as $token) {
-                    // ثبت logged_out_at قبل از حذف توکن
-                    $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                    if ($login) {
-                        $login->update(['logged_out_at' => now()]);
-                    }
-                    $token->delete();
-                }
-            } else {
-                $tokens = $user->tokens()->get();
-                foreach ($tokens as $token) {
-                    $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                    if ($login) {
-                        $login->update(['logged_out_at' => now()]);
-                    }
-                    $token->delete();
-                }
-            }
-
-            if ($request->hasSession()) {
-                $user->sessions()->where('id', '!=', $request->session()->getId())->delete();
-            }
-            $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
-            return response()->json(['message' => 'success', 'access_tokens' => $access_tokens], 200);
-        } else {
+        if ($diffInHours <= 6) {
             $latestToken = $user->tokens()->latest()->first();
             $latestTokenCreatedAt = $latestToken ? Carbon::parse($latestToken->created_at) : null;
-            if ($latestTokenCreatedAt && $latestTokenCreatedAt > $currentTokenCreatedAt) {
-                if ($currentUserToken instanceof PersonalAccessToken) {
-                    $tokens = $user->tokens()->whereNot('id', $currentUserToken->id)->get();
-                    foreach ($tokens as $token) {
-                        // ثبت logged_out_at قبل از حذف توکن
-                        $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                        if ($login) {
-                            $login->update(['logged_out_at' => now()]);
-                        }
-                        $token->delete();
-                    }
-                } else {
-                    $tokens = $user->tokens()->get();
-                    foreach ($tokens as $token) {
-                        $login = UserLogin::where('token_id', $token->id)->latest()->first();
-                        if ($login) {
-                            $login->update(['logged_out_at' => now()]);
-                        }
-                        $token->delete();
-                    }
-                }
 
-                if ($request->hasSession()) {
-                    $user->sessions()->where('id', '!=', $request->session()->getId())->delete();
-                }
-                $access_tokens = $user->tokens()->select('id', 'name', 'last_used_at', 'ip', 'created_at', 'updated_at')->get();
-                foreach ($access_tokens as $accessToken) {
-                    $accessToken['country'] = collect(IP2LocationLaravel::get($accessToken['ip']))
-                        ->only(['countryName', 'countryCode', 'cityName', 'regionName']);
-                }
-                return response()->json(['message' => 'success', 'access_tokens' => $access_tokens], 200);
-            } else {
+            $otherSessionsQuery = $user->sessions();
+            if ($request->hasSession()) {
+                $otherSessionsQuery->where('id', '!=', $request->session()->getId());
+            }
+            $latestSession = $otherSessionsQuery->orderByDesc('created_at')->first();
+            $latestSessionCreatedAt = $latestSession?->created_at ? Carbon::parse($latestSession->created_at) : null;
+
+            $hasNewerSession = ($latestTokenCreatedAt && $latestTokenCreatedAt > $currentTokenCreatedAt)
+                || ($latestSessionCreatedAt && $latestSessionCreatedAt > $currentTokenCreatedAt);
+
+            if (! $hasNewerSession) {
                 return response()->json(['message' => 'Error: Please use an older session'], 403);
             }
+        }
+
+        $tokensQuery = $user->tokens();
+        if ($currentUserToken instanceof PersonalAccessToken) {
+            $tokensQuery->whereNot('id', $currentUserToken->id);
+        }
+
+        foreach ($tokensQuery->get() as $token) {
+            $login = UserLogin::where('token_id', $token->id)->latest()->first();
+            if ($login) {
+                $login->update(['logged_out_at' => now()]);
+            }
+            $token->delete();
+        }
+
+        $sessionsQuery = $user->sessions();
+        if ($request->hasSession()) {
+            $sessionsQuery->where('id', '!=', $request->session()->getId());
+        }
+        $sessionsQuery->delete();
+
+        return response()->json([
+            'message' => 'success',
+            'access_tokens' => $this->buildSessionsList($user),
+        ], 200);
+    }
+
+    private function buildSessionsList(User $user): array
+    {
+        $tokens = $user->tokens()
+            ->select('id', 'name', 'last_used_at', 'ip', 'login_type', 'created_at', 'updated_at')
+            ->get()
+            ->map(function ($accessToken) {
+                $item = $accessToken->toArray();
+                $item['ipInfo'] = $this->resolveIpInfo($item['ip'] ?? null);
+                return $item;
+            })
+            ->all();
+
+        $sessions = [];
+        try {
+            $sessions = $user->sessions()
+                ->orderByDesc('last_activity')
+                ->get()
+                ->map(function ($session) {
+                    return [
+                        'id' => 'session:' . $session->id,
+                        'name' => $session->user_agent ?: 'Unknown device',
+                        'last_used_at' => $session->last_activity
+                            ? Carbon::createFromTimestamp((int) $session->last_activity)->toISOString()
+                            : null,
+                        'ip' => $session->ip_address,
+                        'login_type' => 'session',
+                        'created_at' => $session->created_at ? Carbon::parse($session->created_at)->toISOString() : null,
+                        'updated_at' => null,
+                        'ipInfo' => $this->resolveIpInfo($session->ip_address),
+                    ];
+                })
+                ->all();
+        } catch (\Throwable) {
+            $sessions = [];
+        }
+
+        return array_values(array_merge($tokens, $sessions));
+    }
+
+    private function resolveIpInfo(?string $ip): array
+    {
+        $default = [
+            'countryName' => '',
+            'countryCode' => '',
+            'cityName' => '',
+            'regionName' => '',
+        ];
+
+        if (! $ip) {
+            return $default;
+        }
+
+        try {
+            $record = IP2LocationLaravel::get($ip);
+            if (! is_array($record)) {
+                return $default;
+            }
+
+            return [
+                'countryName' => (string) ($record['countryName'] ?? ''),
+                'countryCode' => (string) ($record['countryCode'] ?? ''),
+                'cityName' => (string) ($record['cityName'] ?? ''),
+                'regionName' => (string) ($record['regionName'] ?? ''),
+            ];
+        } catch (\Throwable) {
+            return $default;
         }
     }
 

@@ -235,6 +235,54 @@ class SavedMessagesForwardTest extends TestCase
             );
     }
 
+    public function test_forward_preserves_client_ids_and_saved_endpoint_returns_last_message(): void
+    {
+        [$user, $peer, $source] = $this->privateConversation();
+        $msg = $this->textMessage($source, $peer, 'client mapped fwd');
+        $saved = app(MessengerService::class)->getOrCreateSavedConversation($user);
+
+        $this->actingAs($user)
+            ->postJson("/api/messenger/conversations/{$saved->id}/forward", [
+                'message_ids' => [$msg->id],
+                'client_ids' => ['fwd-client-abc-123'],
+            ])
+            ->assertCreated()
+            ->assertJsonPath('data.0.client_id', 'fwd-client-abc-123')
+            ->assertJsonPath('data.0.body', 'client mapped fwd');
+
+        $this->actingAs($user)
+            ->postJson('/api/messenger/saved')
+            ->assertOk()
+            ->assertJsonPath('id', $saved->id)
+            ->assertJsonPath('last_message.body', 'client mapped fwd');
+    }
+
+    public function test_delete_message_for_everyone_updates_conversation_last_message_and_emits_fallback(): void
+    {
+        config([
+            'messenger.e2e.enabled' => false,
+            'messenger.hot_path' => false,
+        ]);
+        [$user, $peer, $conv] = $this->privateConversation();
+        $service = app(MessengerService::class);
+        $first = $service->sendMessage($user, $conv, 'older');
+        $second = $service->sendMessage($user, $conv, 'latest');
+
+        $this->assertSame($second->id, (int) $conv->fresh()->last_message_id);
+
+        $this->actingAs($user)
+            ->deleteJson("/api/messenger/messages/{$second->id}", ['scope' => 'everyone'])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertSame($first->id, (int) $conv->fresh()->last_message_id);
+        Event::assertDispatched(MessengerBroadcast::class, function (MessengerBroadcast $e) use ($second, $first) {
+            return $e->eventType === 'message.deleted'
+                && (int) ($e->payload['message_id'] ?? 0) === (int) $second->id
+                && (int) ($e->payload['last_message']['id'] ?? 0) === (int) $first->id;
+        });
+    }
+
     /**
      * @return array{User, User, Conversation}
      */

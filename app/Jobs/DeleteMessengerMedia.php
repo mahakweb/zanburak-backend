@@ -64,7 +64,7 @@ class DeleteMessengerMedia implements ShouldQueue
             return;
         }
 
-        $diskName = $this->meta['disk'] ?? config('messenger.media.disk', 'static');
+        $diskName = $this->meta['disk'] ?? config('messenger.media.disk', 'dl');
         $disk = Storage::disk($diskName);
         $paths = [];
 
@@ -159,7 +159,7 @@ class DeleteMessengerMedia implements ShouldQueue
     {
         $folder = trim((string) config('messenger.media.folder', 'images/messenger/chats'), '/');
         $private = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
-        foreach ([$folder, $private, 'images/messenger/wallpapers', 'images/messenger/stickers'] as $prefix) {
+        foreach ([$folder, $private, 'images/messenger/wallpapers', 'images/messenger/stickers', 'images/messenger/avatars', 'images/messenger/covers'] as $prefix) {
             if ($prefix !== '' && str_starts_with($path, $prefix.'/')) {
                 return true;
             }

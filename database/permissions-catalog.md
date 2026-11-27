@@ -105,6 +105,10 @@
 | `courses.overview.update` | ویرایش خلاصه دوره | ✓ | ✓ |
 | `courses.overview.view` | مشاهده خلاصه دوره | ✓ | ✓ |
 | `courses.publish` | انتشار دوره | ✓ | ✓ |
+| `courses.publish.approve` | تایید انتشار دوره | ✓ | ✓ |
+| `courses.publish.reject` | رد انتشار دوره | ✓ | ✓ |
+| `courses.publish.request` | درخواست انتشار دوره | ✓ | ✓ |
+| `courses.publish.review` | مشاهده بررسی انتشار دوره | ✓ | ✓ |
 | `courses.reorder_episodes` | مرتب‌سازی قسمت‌ها | ✓ | ✓ |
 | `courses.unpublish` | عدم انتشار دوره | ✓ | ✓ |
 | `courses.update` | ویرایش دوره | ✓ | ✓ |
@@ -187,6 +191,16 @@
 | پرمیشن | برچسب | own | any |
 |--------|-------|-----|-----|
 | `like.toggle` | پسند | — | — |
+
+## mail_accounts
+
+| پرمیشن | برچسب | own | any |
+|--------|-------|-----|-----|
+| `mail_accounts.avatar` | تغییر تصویر پروفایل اکانت ایمیل | — | — |
+| `mail_accounts.create` | ایجاد اکانت ایمیل جدید | — | — |
+| `mail_accounts.delete` | حذف اکانت ایمیل | — | — |
+| `mail_accounts.update` | ویرایش اکانت ایمیل (نام، رمز، وضعیت، حجم) | — | — |
+| `mail_accounts.view` | مشاهده لیست اکانت‌های ایمیل و حجم‌ها | — | — |
 
 ## marketing
 
@@ -382,11 +396,12 @@
 
 | پرمیشن | برچسب | own | any |
 |--------|-------|-----|-----|
-| `support.inbox.delete` | حذف ایمیل | — | — |
-| `support.inbox.move` | انتقال ایمیل بین پوشه‌ها | — | — |
+| `support.inbox.delete` | حذف ایمیل از صندوق | — | — |
+| `support.inbox.manage` | مدیریت کامل صندوق‌های ایمیل (دسترسی جامع) | — | — |
+| `support.inbox.move` | انتقال ایمیل بین پوشه‌ها (آرشیو/اسپم) | — | — |
 | `support.inbox.reply` | پاسخ به ایمیل‌های دریافتی | — | — |
 | `support.inbox.send` | ارسال ایمیل جدید | — | — |
-| `support.inbox.view` | مشاهده صندوق ایمیل | — | — |
+| `support.inbox.view` | مشاهده صندوق ایمیل و دریافت ایمیل‌ها | — | — |
 
 ## system
 

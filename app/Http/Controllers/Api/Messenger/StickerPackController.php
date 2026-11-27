@@ -3,17 +3,22 @@
 namespace App\Http\Controllers\Api\Messenger;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\DeleteMessengerMedia;
+use App\Models\Message;
 use App\Models\MessengerMedia;
 use App\Models\MessengerSticker;
 use App\Models\MessengerStickerPack;
 use App\Models\MessengerUserStickerPack;
 use App\Models\User;
+use App\Services\Messenger\MessengerMediaDeliveryService;
+use App\Services\Messenger\MessengerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class StickerPackController extends Controller
 {
@@ -217,13 +222,7 @@ class StickerPackController extends Controller
         $mediaId = $sticker->media_id;
         $sticker->delete();
         if ($mediaId) {
-            $media = MessengerMedia::query()->find($mediaId);
-            if ($media) {
-                $media->dropRef(1);
-                if ($media->liveReferenceCount() === 0) {
-                    $media->delete();
-                }
-            }
+            $this->releaseStickerMedia((int) $mediaId);
         }
         if ($pack) {
             $pack->sticker_count = $pack->stickers()->count();
@@ -235,14 +234,73 @@ class StickerPackController extends Controller
 
     public function destroyPack(Request $request, string $uuid): JsonResponse
     {
-        $pack = MessengerStickerPack::query()->where('uuid', $uuid)->firstOrFail();
+        $pack = MessengerStickerPack::query()->with('stickers')->where('uuid', $uuid)->firstOrFail();
         if ((int) $pack->user_id !== (int) $request->user()->id) {
             return response()->json(['message' => 'Forbidden'], 403);
         }
+        $mediaIds = $pack->stickers->pluck('media_id')->filter()->unique()->values()->all();
         MessengerUserStickerPack::query()->where('pack_id', $pack->id)->delete();
         $pack->delete();
+        foreach ($mediaIds as $mediaId) {
+            $this->releaseStickerMedia((int) $mediaId);
+        }
 
         return response()->json(['ok' => true]);
+    }
+
+    public function streamSticker(
+        Request $request,
+        string $stickerUuid,
+        MessengerMediaDeliveryService $delivery
+    ): StreamedResponse|JsonResponse {
+        $user = $request->user();
+        $sticker = MessengerSticker::query()
+            ->with(['pack', 'media'])
+            ->where('uuid', $stickerUuid)
+            ->firstOrFail();
+
+        $pack = $sticker->pack;
+        $authorized = $pack && (
+            $pack->is_public
+            || $pack->is_builtin
+            || (int) $pack->user_id === (int) $user->id
+            || MessengerUserStickerPack::query()
+                ->where('user_id', $user->id)
+                ->where('pack_id', $pack->id)
+                ->exists()
+        );
+
+        if (! $authorized) {
+            $authorized = Message::query()
+                ->visibleTo($user)
+                ->where(function ($q) use ($sticker) {
+                    if ($sticker->media_id) {
+                        $q->where('media_id', $sticker->media_id)
+                            ->orWhere('meta->sticker_id', $sticker->uuid);
+                    } else {
+                        $q->where('meta->sticker_id', $sticker->uuid);
+                    }
+                })
+                ->exists();
+        }
+
+        if (! $authorized) {
+            return response()->json(['message' => 'Forbidden'], 403);
+        }
+
+        $media = $sticker->media?->storageRoot();
+        $diskName = (string) ($media?->disk ?: config('messenger.media.disk', 'dl') ?: 'dl');
+        $path = $sticker->path ?: $media?->path;
+
+        if ((! is_string($path) || $path === '') && is_string($sticker->url) && $sticker->url !== '') {
+            $path = $delivery->pathFromPublicUrl($sticker->url, $diskName);
+        }
+
+        if (! is_string($path) || $path === '') {
+            return response()->json(['message' => 'Sticker image missing'], 404);
+        }
+
+        return $delivery->streamAssetPath($request, $diskName, $path, $sticker->mime ?: $media?->mime);
     }
 
     public function install(Request $request, string $uuid): JsonResponse
@@ -290,20 +348,39 @@ class StickerPackController extends Controller
         ]);
     }
 
+    private function releaseStickerMedia(int $mediaId): void
+    {
+        $media = MessengerMedia::query()->find($mediaId);
+        if (! $media) {
+            return;
+        }
+        $media->dropRef(1);
+        if ($media->liveReferenceCount() === 0) {
+            $meta = $media->toMessageMeta();
+            $media->delete();
+            try {
+                DeleteMessengerMedia::dispatch($meta, 'sticker', $mediaId)->afterResponse();
+            } catch (\Throwable $e) {
+                /* noop */
+            }
+        }
+    }
+
     /**
-     * @param  array{path:string,url:string,mime:string,size:int,width:?int,height:?int}  $stored
+     * @param  array{path:string,url:?string,mime:string,size:int,width:?int,height:?int}  $stored
      */
     private function createStickerMedia(int $userId, array $stored): MessengerMedia
     {
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
         $ext = pathinfo($stored['path'], PATHINFO_EXTENSION) ?: null;
         $media = MessengerMedia::create([
             'user_id' => $userId,
             'kind' => 'sticker',
-            'disk' => config('messenger.media.disk', 'static'),
+            'disk' => $diskName,
             'path' => $stored['path'],
-            'is_private' => false,
+            'is_private' => true,
             'is_encrypted' => false,
-            'url' => $stored['url'],
+            'url' => null,
             'original_name' => basename($stored['path']),
             'extension' => $ext ? Str::lower($ext) : null,
             'mime' => $stored['mime'] ?? null,
@@ -318,14 +395,14 @@ class StickerPackController extends Controller
 
     private function putStickerAsset(UploadedFile $file): array
     {
-        $diskName = config('messenger.media.disk', 'static');
-        $folder = 'images/messenger/stickers/'.date('Y/m/d');
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
+        $privateRoot = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
+        $folder = $privateRoot.'/stickers/'.date('Y/m/d');
         $path = Storage::disk($diskName)->putFile($folder, $file);
         if (! $path) {
             throw new \RuntimeException('Failed to store sticker');
         }
-        $baseUrl = rtrim((string) config("filesystems.disks.{$diskName}.url", ''), '/');
-        $url = $baseUrl.'/'.ltrim($path, '/');
+        app(MessengerService::class)->ensurePrivateDenyMarker($diskName, $privateRoot);
         $w = null;
         $h = null;
         try {
@@ -340,7 +417,7 @@ class StickerPackController extends Controller
 
         return [
             'path' => mb_substr($path, 0, 500),
-            'url' => $url,
+            'url' => null,
             'mime' => $file->getMimeType() ?: 'image/png',
             'size' => (int) $file->getSize(),
             'width' => $w,

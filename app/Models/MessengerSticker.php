@@ -50,8 +50,19 @@ class MessengerSticker extends Model
         return $this->belongsTo(MessengerMedia::class, 'media_id');
     }
 
+    public function proxyImageUrl(): ?string
+    {
+        if (($this->kind ?: 'image') === 'emoji') {
+            return null;
+        }
+
+        return url('/api/messenger/stickers/'.$this->uuid.'/image');
+    }
+
     public function toApiArray(): array
     {
+        $proxyUrl = $this->proxyImageUrl();
+
         return [
             'id' => $this->uuid,
             'packId' => optional($this->pack)->uuid,
@@ -59,8 +70,8 @@ class MessengerSticker extends Model
             'mediaId' => $this->media_id,
             'emoji' => $this->emoji,
             'kind' => $this->kind ?: 'image',
-            'src' => $this->url,
-            'url' => $this->url,
+            'src' => $proxyUrl,
+            'url' => $proxyUrl,
             'mime' => $this->mime,
             'width' => $this->width,
             'height' => $this->height,

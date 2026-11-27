@@ -17,6 +17,15 @@ $mailbox = static function (string $address, string $label, ?string $envPassword
 
 return [
 
+    'domain' => env('MAIL_INBOX_DOMAIN', 'zanburak.ir'),
+
+    'default_password' => $defaultPassword,
+
+    'provisioner' => [
+        'binary' => env('MAIL_INBOX_MAILCTL_PATH', '/usr/local/sbin/zanburak-mailctl'),
+        'use_sudo' => env('MAIL_INBOX_MAILCTL_SUDO', true),
+    ],
+
     'imap' => [
         'host' => env('MAIL_INBOX_IMAP_HOST', 'mail.zanburak.ir'),
         'port' => (int) env('MAIL_INBOX_IMAP_PORT', 993),

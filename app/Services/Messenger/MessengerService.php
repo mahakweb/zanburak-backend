@@ -280,7 +280,28 @@ class MessengerService
      */
     public function lastVisibleMessageFor(User $user, Conversation $conversation): ?Message
     {
-        return $this->visibleMessagesQuery($user, $conversation)->first();
+        $latestDb = $this->visibleMessagesQuery($user, $conversation)->first();
+        if (! $this->outbox->isActive()) {
+            return $latestDb;
+        }
+
+        $hotRows = $this->rejectClearedHotRows(
+            $user,
+            $conversation,
+            $this->hotMessagesVisibleTo($user, (int) $conversation->id)
+        );
+        $latestHot = $hotRows->isNotEmpty()
+            ? $this->hydrateMessageRow($user, $hotRows->last(), false)
+            : null;
+
+        if (! $latestHot) {
+            return $latestDb;
+        }
+        if (! $latestDb || (int) $latestHot->id > (int) $latestDb->id) {
+            return $latestHot;
+        }
+
+        return $latestDb;
     }
 
     /**
@@ -424,6 +445,8 @@ class MessengerService
                     ->where('user_id', $me->id)
                     ->update(['deleted_at' => null, 'updated_at' => now()]);
             }
+
+            $this->warmParticipantCache($existing);
 
             return $existing;
         }
@@ -642,12 +665,7 @@ class MessengerService
                 $w->where('is_encrypted', false)->orWhereNull('is_encrypted');
             });
 
-        if (! empty($filters['q'])) {
-            $term = trim((string) $filters['q']);
-            if ($term !== '') {
-                $q->where('body', 'like', "%{$term}%");
-            }
-        }
+        $term = ! empty($filters['q']) ? trim((string) $filters['q']) : '';
 
         if (! empty($filters['from'])) {
             $q->where('created_at', '>=', Carbon::parse($filters['from'])->startOfDay());
@@ -657,14 +675,22 @@ class MessengerService
             $q->where('created_at', '<=', Carbon::parse($filters['to'])->endOfDay());
         }
 
-        return $q->with([
+        $q->with([
             'user:id,first_name,last_name,username,profile_pic',
             'conversation' => function ($c) {
                 $c->with(['users:id,first_name,last_name,username,profile_pic']);
             },
-        ])
-            ->orderByDesc('id')
-            ->paginate(40);
+        ]);
+
+        if ($term !== '') {
+            $cipher = app(MessengerCloudCipher::class);
+            if ($cipher->isEnabled()) {
+                return $cipher->paginateMatchingMessages($q, $term, false, 40);
+            }
+            $q->where('body', 'like', "%{$term}%");
+        }
+
+        return $q->orderByDesc('id')->paginate(40);
     }
 
     public function getMessages(User $user, Conversation $conversation, ?int $beforeId = null): Paginator
@@ -673,6 +699,12 @@ class MessengerService
         if (! $isMember) {
             if (! $conversation->isCommunity() || ! $conversation->is_public) {
                 throw new \RuntimeException('Forbidden');
+            }
+            if ($conversation->join_approval_required) {
+                $perPage = app(MessengerSystemConfig::class)->int('messages_per_page')
+                    ?: (int) config('messenger.messages_per_page', 50);
+
+                return new \Illuminate\Pagination\Paginator([], $perPage, 1);
             }
             $query = Message::query()
                 ->where('conversation_id', $conversation->id)
@@ -846,6 +878,9 @@ class MessengerService
         if (! $isMember) {
             if (! $conversation->isCommunity() || ! $conversation->is_public) {
                 throw new \RuntimeException('Forbidden');
+            }
+            if ($conversation->join_approval_required) {
+                return ['messages' => collect(), 'has_more' => false];
             }
             $query = Message::query()
                 ->where('conversation_id', $conversation->id)
@@ -1042,11 +1077,16 @@ class MessengerService
             $mentions = array_values(array_unique(array_map('intval', $options['mention_ids'])));
         }
 
+        $storedBody = $body;
+        if (! $isEncrypted && $msgType !== Message::TYPE_SYSTEM && $storedBody !== '') {
+            $storedBody = app(MessengerCloudCipher::class)->encryptBody($storedBody, (int) $conversation->id);
+        }
+
         $attributes = [
             'conversation_id' => $conversation->id,
             'user_id' => $user->id,
             'client_id' => $clientId ?? Str::uuid()->toString(),
-            'body' => $body,
+            'body' => $storedBody,
             'type' => $msgType,
             'is_encrypted' => $isEncrypted,
             'sender_device_id' => $isEncrypted ? ($options['sender_device_id'] ?? null) : null,
@@ -1172,7 +1212,7 @@ class MessengerService
 
     /**
      * Send a media message that reuses an existing messenger_media row (no re-upload).
-     * Used for forwards and sticker sends that already live on static storage.
+     * Used for forwards and sticker sends that already live on private dl storage.
      */
     public function sendExistingMediaMessage(
         User $user,
@@ -1186,7 +1226,10 @@ class MessengerService
             ? $media
             : MessengerMedia::query()->findOrFail((int) $media);
 
-        $this->assertCanUseMedia($user, $media);
+        if (empty($options['verified_source_visibility'])) {
+            $this->assertCanUseMedia($user, $media);
+        }
+        unset($options['verified_source_visibility']);
 
         $type = $options['type'] ?? $media->kind;
         if (! in_array($type, Message::MEDIA_TYPES, true)) {
@@ -1195,21 +1238,8 @@ class MessengerService
         }
 
         $meta = array_merge($media->toMessageMeta(), $options['meta'] ?? []);
-        // Public stickers must expose a CDN-capable url for recipients even when
-        // reusing an existing messenger_media row (pack send / forward).
-        if (! empty($meta['sticker']) && empty($meta['encrypted'])) {
-            $meta['private'] = false;
-            if (empty($meta['url']) && ! empty($media->url)) {
-                $meta['url'] = $media->url;
-            }
-            if (empty($meta['url']) && ! empty($media->path)) {
-                $diskName = (string) ($media->disk ?: config('messenger.media.disk', 'static'));
-                $baseUrl = rtrim((string) config("filesystems.disks.{$diskName}.url", ''), '/');
-                if ($baseUrl !== '') {
-                    $meta['url'] = $baseUrl.'/'.ltrim((string) $media->path, '/');
-                }
-            }
-        }
+        $meta['private'] = true;
+        unset($meta['url'], $meta['cdn_url']);
         $message = $this->sendMessage($user, $conversation, $caption, $clientId, array_merge($options, [
             'type' => $type,
             'media_id' => $media->id,
@@ -1222,30 +1252,21 @@ class MessengerService
     }
 
     /**
-     * Persist an uploaded media file and build message meta.
-     * Stickers are stored publicly (like pack assets) so recipients can load via CDN/proxy
-     * without depending on photo auto-download. Other chat media stays private by default.
+     * Persist an uploaded media file privately on the dl disk and build message meta.
      *
      * @return array<string, mixed>
      */
     protected function storeMediaFile(UploadedFile $file, string $type, array $options = []): array
     {
         $cfg = config('messenger.media', []);
-        $diskName = $cfg['disk'] ?? 'static';
+        $diskName = (string) (($cfg['disk'] ?? 'dl') ?: 'dl');
         $encryptedUpload = ! empty($options['encrypted']);
         $isSticker = ! $encryptedUpload && ! empty($options['meta']['sticker']);
-
-        // Stickers use the public stickers folder (same as StickerPackController).
-        if ($isSticker) {
-            $private = false;
-            $folder = 'images/messenger/stickers/'.date('Y/m/d');
-        } else {
-            $private = (bool) ($cfg['private'] ?? true);
-            $baseFolder = $private
-                ? trim($cfg['private_folder'] ?? 'private/messenger', '/')
-                : trim($cfg['folder'] ?? 'images/messenger/chats', '/');
-            $folder = $baseFolder.'/'.$type.'/'.date('Y/m/d');
-        }
+        $private = true;
+        $baseFolder = trim($cfg['private_folder'] ?? 'private/messenger', '/');
+        $folder = $isSticker
+            ? $baseFolder.'/stickers/'.date('Y/m/d')
+            : $baseFolder.'/'.$type.'/'.date('Y/m/d');
 
         try {
             if ($encryptedUpload) {
@@ -1258,13 +1279,6 @@ class MessengerService
                 $size = (int) $file->getSize();
                 if ($sha256 && config('messenger.media.dedupe', true)) {
                     $existing = MessengerMedia::findDedupCandidate($sha256, $size, $type);
-                    if ($existing) {
-                        // Stickers must stay on a public path — never alias onto
-                        // private chat media (recipients would get a broken CDN).
-                        if ($isSticker && $existing->is_private) {
-                            $existing = null;
-                        }
-                    }
                     if ($existing) {
                         $root = $existing->storageRoot();
                         $meta = [
@@ -1291,15 +1305,6 @@ class MessengerService
                             'duration' => $root->duration,
                             'shared' => true,
                         ];
-                        if (! $private) {
-                            $baseUrl = rtrim((string) config("filesystems.disks.{$diskName}.url", ''), '/');
-                            $publicUrl = $existing->url
-                                ?: ($root->url ?? null)
-                                ?: ($baseUrl !== '' ? $baseUrl.'/'.ltrim((string) $root->path, '/') : null);
-                            if ($publicUrl) {
-                                $meta['url'] = $publicUrl;
-                            }
-                        }
                         if (isset($options['width']) && is_numeric($options['width'])) {
                             $meta['width'] = (int) $options['width'];
                         }
@@ -1358,7 +1363,6 @@ class MessengerService
             : (@hash_file('sha256', $file->getRealPath()) ?: null);
 
         // Private meta: path only. Proxy URL is constructed by the API resource.
-        // Public stickers also keep a CDN url for direct <img> load on recipients.
         $meta = [
             'disk' => $diskName,
             'path' => $path,
@@ -1374,13 +1378,6 @@ class MessengerService
             'hls_status' => 'none',
             'processing_status' => 'ready',
         ];
-
-        if (! $private && ! $encryptedUpload) {
-            $baseUrl = rtrim((string) config("filesystems.disks.{$diskName}.url", ''), '/');
-            if ($baseUrl !== '') {
-                $meta['url'] = $baseUrl.'/'.ltrim($path, '/');
-            }
-        }
 
         if (isset($options['width']) && is_numeric($options['width'])) {
             $meta['width'] = (int) $options['width'];
@@ -1430,7 +1427,7 @@ class MessengerService
             }
         }
 
-        // Ensure private deny marker exists on the static disk (Apache .htaccess).
+        // Ensure private deny marker exists on the dl disk (Apache .htaccess).
         if ($private) {
             $this->ensurePrivateDenyMarker(
                 $diskName,
@@ -1515,9 +1512,9 @@ class MessengerService
     }
 
     /**
-     * Best-effort: drop an Apache deny-all .htaccess under private/ on the static disk.
+     * Best-effort: drop an Apache deny-all .htaccess under private/ on the dl disk.
      */
-    protected function ensurePrivateDenyMarker(string $diskName, string $privateRoot): void
+    public function ensurePrivateDenyMarker(string $diskName, string $privateRoot): void
     {
         static $done = [];
         $key = $diskName.':'.$privateRoot;
@@ -1801,34 +1798,20 @@ class MessengerService
      * @param  int[]  $messageIds
      * @return Message[]
      */
-    public function forwardMessages(User $user, array $messageIds, Conversation $target, bool $dropAuthor = false): array
-    {
+    public function forwardMessages(
+        User $user,
+        array $messageIds,
+        Conversation $target,
+        bool $dropAuthor = false,
+        array $clientIds = []
+    ): array {
         $this->assertParticipant($user, $target);
         // Fail before inspecting source IDs so target blocking cannot be used
         // as a side channel for message visibility.
         $this->assertNotBlocked($user, $target);
 
         $uniqueIds = collect($messageIds)->map(fn ($id) => (int) $id)->unique()->values();
-        $sources = collect();
-        $missingIds = [];
-        foreach ($uniqueIds as $id) {
-            $hot = $this->outbox->isActive() ? $this->outbox->getHotMessage((int) $id) : null;
-            if (is_array($hot) && (int) ($hot['id'] ?? 0) === (int) $id) {
-                $sources->put((int) $id, $this->hydrateMessageRow($user, $hot));
-                continue;
-            }
-            $missingIds[] = (int) $id;
-        }
-        if ($missingIds !== []) {
-            $fromDb = Message::query()
-                ->visibleTo($user)
-                ->whereIn('id', $missingIds)
-                ->get()
-                ->keyBy('id');
-            foreach ($fromDb as $id => $row) {
-                $sources->put((int) $id, $row);
-            }
-        }
+        $sources = $this->resolveVisibleMessagesForUser($user, $uniqueIds->all());
 
         if ($sources->count() !== $uniqueIds->count()) {
             Log::warning('messenger.forward.invisible_source', [
@@ -1843,8 +1826,12 @@ class MessengerService
 
         $created = [];
         $crypto = app(MessengerCryptoService::class);
-        foreach ($messageIds as $messageId) {
+        foreach (array_values($messageIds) as $index => $messageId) {
                 $source = $sources->get((int) $messageId);
+                $rawClientId = $clientIds[$index] ?? null;
+                $clientId = (is_string($rawClientId) && trim($rawClientId) !== '')
+                    ? mb_substr(trim($rawClientId), 0, 64)
+                    : null;
 
                 if (! empty($source->is_encrypted) || ! empty(($source->meta['encrypted'] ?? false))) {
                     Log::info('messenger.forward.encrypted_source_requires_client', [
@@ -1924,22 +1911,31 @@ class MessengerService
                     if (! $dropAuthor) {
                         $extraMeta = array_merge($options['meta'] ?? [], $extraMeta);
                     }
+                    $sourceBody = app(MessengerCloudCipher::class)->decryptBody(
+                        $source->body ?? '',
+                        (int) $source->conversation_id
+                    ) ?? '';
                     $created[] = $this->sendExistingMediaMessage(
                         $user,
                         $target,
                         $media,
-                        $source->body ?? '',
-                        null,
+                        $sourceBody,
+                        $clientId,
                         array_merge($options, [
                             'type' => $sourceType,
                             'meta' => $extraMeta,
+                            'verified_source_visibility' => true,
                         ])
                     );
 
                     continue;
                 }
 
-                $created[] = $this->sendMessage($user, $target, $source->body ?? '', null, $options);
+                $sourceBody = app(MessengerCloudCipher::class)->decryptBody(
+                    $source->body ?? '',
+                    (int) $source->conversation_id
+                ) ?? '';
+                $created[] = $this->sendMessage($user, $target, $sourceBody, $clientId, $options);
             }
 
         Log::info('messenger.forward.ok', [
@@ -2098,7 +2094,7 @@ class MessengerService
         if (! empty($meta['media_id'])) {
             $media = MessengerMedia::query()->find((int) $meta['media_id']);
             if ($media) {
-                if (! $message->media_id) {
+                if (! $message->media_id && $message->exists) {
                     $message->forceFill(['media_id' => $media->id])->saveQuietly();
                 }
 
@@ -2115,7 +2111,7 @@ class MessengerService
         if (is_string($path) && $path !== '') {
             $existing = MessengerMedia::query()->where('path', $path)->first();
             if ($existing) {
-                if ((int) $message->media_id !== (int) $existing->id) {
+                if ((int) $message->media_id !== (int) $existing->id && $message->exists) {
                     $meta['media_id'] = $existing->id;
                     $meta['media_uuid'] = $existing->uuid;
                     $message->forceFill([
@@ -2135,10 +2131,12 @@ class MessengerService
         $media = MessengerMedia::createFromStoredMeta($message->user_id, $kind, $meta);
         $meta['media_id'] = $media->id;
         $meta['media_uuid'] = $media->uuid;
-        $message->forceFill([
-            'media_id' => $media->id,
-            'meta' => $meta,
-        ])->saveQuietly();
+        if ($message->exists) {
+            $message->forceFill([
+                'media_id' => $media->id,
+                'meta' => $meta,
+            ])->saveQuietly();
+        }
         $media->bumpRef(1);
 
         return $media;
@@ -2215,6 +2213,21 @@ class MessengerService
         ]);
     }
 
+    public function editMessageById(
+        User $user,
+        int $messageId,
+        string $body,
+        array $options = [],
+        int $editWindowMinutes = 0
+    ): Message {
+        $message = $this->resolveDurableVisibleMessage($user, $messageId);
+        if ($editWindowMinutes > 0 && $message->created_at && $message->created_at->lt(now()->subMinutes($editWindowMinutes))) {
+            throw new \RuntimeException("مهلت ویرایش پیام ({$editWindowMinutes} دقیقه) به پایان رسیده است.");
+        }
+
+        return $this->editMessage($user, $message, $body, $options);
+    }
+
     public function editMessage(User $user, Message $message, string $body, array $options = []): Message
     {
         $message = $this->visibleMessageOrFail($user, $message->id);
@@ -2245,8 +2258,13 @@ class MessengerService
             $mentions = $this->groups()->parseMentions($body);
         }
 
+        $storedBody = $body;
+        if (! $isEncrypted && $storedBody !== '') {
+            $storedBody = app(MessengerCloudCipher::class)->encryptBody($storedBody, (int) $conversation->id);
+        }
+
         $update = [
-            'body' => $body,
+            'body' => $storedBody,
             'edited_at' => now(),
             'mentions' => $mentions,
         ];
@@ -2270,6 +2288,12 @@ class MessengerService
         return $message;
     }
 
+    public function deleteMessageById(User $user, int $messageId, string $scope = 'everyone'): void
+    {
+        $message = $this->resolveVisibleMessageOrFail($user, $messageId);
+        $this->deleteMessage($user, $message, $scope);
+    }
+
     /**
      * Delete a message.
      *
@@ -2278,26 +2302,36 @@ class MessengerService
      */
     public function deleteMessage(User $user, Message $message, string $scope = 'everyone'): void
     {
-        $message = $this->visibleMessageOrFail($user, $message->id);
-        $conversation = $message->conversation;
+        if ($message->exists) {
+            $message = $this->visibleMessageOrFail($user, $message->id);
+        }
+        $conversation = $message->relationLoaded('conversation') && $message->conversation
+            ? $message->conversation
+            : Conversation::query()->findOrFail((int) $message->conversation_id);
         $this->assertParticipant($user, $conversation);
 
-        $conversationId = $message->conversation_id;
-        $messageId = $message->id;
+        $conversationId = (int) $message->conversation_id;
+        $messageId = (int) $message->id;
 
         if ($scope === 'me') {
-            // Hide only from this user; sync to their own devices.
-            $message->deletedForUsers()->syncWithoutDetaching([$user->id]);
+            // Hide only from this user; sync to their own devices (DB + hot outbox).
+            if ($message->exists) {
+                $message->deletedForUsers()->syncWithoutDetaching([$user->id]);
+            }
+            $this->outbox->hideHotMessageForUser($conversationId, $messageId, (int) $user->id);
 
             // Drop it from this user's pinned list too.
             MessagePin::where('message_id', $messageId)
                 ->where('user_id', $user->id)
                 ->delete();
 
+            $newLast = $this->lastVisibleMessageFor($user, $conversation);
+
             $this->emitEvent($user->id, $conversationId, 'message.deleted', [
                 'message_id' => $messageId,
                 'conversation_id' => $conversationId,
                 'scope' => 'me',
+                'last_message' => $newLast ? (new MessageResource($newLast))->resolve() : null,
             ]);
 
             return;
@@ -2310,7 +2344,12 @@ class MessengerService
             throw new \RuntimeException('You can only delete your own messages for everyone');
         }
 
-        DB::transaction(function () use ($message, $messageId, $conversation) {
+        // Tombstone + remove hot outbox entry before DB commit so delayed
+        // outbox flushes or concurrent GETs cannot resurrect the deleted message.
+        $this->outbox->markClearedMessageId($messageId);
+        $this->outbox->forgetHotMessage($conversationId, $messageId);
+
+        DB::transaction(function () use ($message, $messageId, $conversation, $conversationId) {
             // Pins reference this message; clear them for all participants.
             MessagePin::where('message_id', $messageId)->delete();
 
@@ -2321,7 +2360,9 @@ class MessengerService
             $mediaMeta = is_array($message->meta) ? $message->meta : null;
             $mediaType = (string) ($message->type ?: 'text');
 
-            $message->delete();
+            if ($message->exists) {
+                $message->delete();
+            }
 
             if ($mediaId && in_array($mediaType, Message::MEDIA_TYPES, true)) {
                 $media = MessengerMedia::query()->find((int) $mediaId);
@@ -2347,12 +2388,26 @@ class MessengerService
                     });
                 }
             }
+
+            if ((int) $conversation->last_message_id === $messageId) {
+                $latestDb = Message::query()
+                    ->where('conversation_id', $conversationId)
+                    ->orderByDesc('id')
+                    ->first();
+                $conversation->forceFill([
+                    'last_message_id' => $latestDb?->id,
+                    'last_message_at' => $latestDb?->created_at,
+                ])->saveQuietly();
+            }
         });
+
+        $newLast = $this->lastVisibleMessageFor($user, $conversation);
 
         $this->notifyAllParticipants($conversation, 'message.deleted', [
             'message_id' => $messageId,
             'conversation_id' => $conversationId,
             'scope' => 'everyone',
+            'last_message' => $newLast ? (new MessageResource($newLast))->resolve() : null,
         ]);
     }
 
@@ -2364,20 +2419,19 @@ class MessengerService
      */
     public function bulkDeleteMessages(User $user, array $messageIds, string $scope = 'everyone'): int
     {
-        $uniqueIds = collect($messageIds)->map(fn ($id) => (int) $id)->unique()->values();
-        $query = Message::query()
-            ->visibleTo($user)
-            ->whereIn('id', $uniqueIds);
-
-        $messages = $query->get();
-        if ($messages->count() !== $uniqueIds->count()) {
+        $uniqueIds = collect($messageIds)->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values();
+        $messagesMap = $this->resolveVisibleMessagesForUser($user, $uniqueIds->all());
+        if ($messagesMap->count() !== $uniqueIds->count()) {
             throw (new ModelNotFoundException)->setModel(Message::class, $uniqueIds->all());
         }
+        $messages = $uniqueIds->map(fn ($id) => $messagesMap->get($id))->values();
         if ($scope !== 'me' && $messages->contains(fn (Message $message) => ! $message->isOwnedBy($user))) {
             // In communities, admins may delete others' messages — defer to per-message checks.
             $nonOwned = $messages->filter(fn (Message $m) => ! $m->isOwnedBy($user));
             foreach ($nonOwned as $message) {
-                $conversation = $message->conversation;
+                $conversation = $message->relationLoaded('conversation') && $message->conversation
+                    ? $message->conversation
+                    : Conversation::query()->findOrFail((int) $message->conversation_id);
                 if (! $conversation->isCommunity()) {
                     throw new \RuntimeException('You can only delete your own messages for everyone');
                 }
@@ -2728,6 +2782,12 @@ class MessengerService
     /**
      * Pin a message for myself, or for every participant when $forEveryone.
      */
+    public function pinMessageById(User $user, int $messageId, bool $forEveryone = false): void
+    {
+        $message = $this->resolveDurableVisibleMessage($user, $messageId);
+        $this->pinMessage($user, $message, $forEveryone);
+    }
+
     public function pinMessage(User $user, Message $message, bool $forEveryone = false): void
     {
         $message = $this->visibleMessageOrFail($user, $message->id);
@@ -2786,6 +2846,12 @@ class MessengerService
     /**
      * Remove a message from my own pinned list.
      */
+    public function unpinMessageById(User $user, int $messageId): void
+    {
+        $message = $this->resolveDurableVisibleMessage($user, $messageId);
+        $this->unpinMessage($user, $message);
+    }
+
     public function unpinMessage(User $user, Message $message): void
     {
         $message = $this->visibleMessageOrFail($user, $message->id);
@@ -3040,23 +3106,23 @@ class MessengerService
 
     public function uploadWallpaper(User $user, UploadedFile $file): MessengerWallpaper
     {
-        $diskName = config('messenger.media.disk', 'static');
-        $folder = 'images/messenger/wallpapers/'.date('Y/m/d');
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
+        $privateRoot = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
+        $folder = $privateRoot.'/wallpapers/'.date('Y/m/d');
         $path = Storage::disk($diskName)->putFile($folder, $file);
         if (! $path) {
             throw new \RuntimeException('Failed to store wallpaper');
         }
-        $baseUrl = rtrim((string) config("filesystems.disks.{$diskName}.url", ''), '/');
-        $url = $baseUrl.'/'.ltrim($path, '/');
+        $this->ensurePrivateDenyMarker($diskName, $privateRoot);
         $dims = $this->readImageDimensions($file);
         $thumbPath = $this->storePhotoThumbPrivate($file, $folder, $diskName);
-        $thumbUrl = $thumbPath ? $baseUrl.'/'.ltrim($thumbPath, '/') : null;
 
         return MessengerWallpaper::create([
             'user_id' => $user->id,
             'path' => mb_substr($path, 0, 500),
-            'url' => $url,
-            'thumb_url' => $thumbUrl,
+            // Store internal storage path rather than public dl URL; API exposes /api/messenger/wallpapers/{id}/image.
+            'url' => mb_substr($path, 0, 1000),
+            'thumb_url' => $thumbPath ? mb_substr($thumbPath, 0, 1000) : null,
             'mime' => $file->getMimeType() ?: 'image/jpeg',
             'size' => (int) $file->getSize(),
             'width' => $dims[0] ?? null,
@@ -3071,8 +3137,13 @@ class MessengerService
         }
 
         $meta = [
-            'url' => $wallpaper->url,
-            'thumb_url' => $wallpaper->thumb_url,
+            'disk' => (string) (config('messenger.media.disk', 'dl') ?: 'dl'),
+            'path' => $wallpaper->path,
+            'thumb_path' => ($wallpaper->thumb_url && ! str_starts_with($wallpaper->thumb_url, 'http'))
+                ? $wallpaper->thumb_url
+                : null,
+            'url' => str_starts_with((string) $wallpaper->url, 'http') ? $wallpaper->url : null,
+            'thumb_url' => str_starts_with((string) $wallpaper->thumb_url, 'http') ? $wallpaper->thumb_url : null,
         ];
         $wallpaper->delete();
 
@@ -3172,7 +3243,7 @@ class MessengerService
             $config['type'] = 'custom';
             $wp = MessengerWallpaper::find($wallpaperId);
             if ($wp) {
-                $config['url'] = $wp->url;
+                $config['url'] = $wp->proxyImageUrl();
             }
         }
 
@@ -3294,11 +3365,15 @@ class MessengerService
 
         if ($type === 'custom') {
             $url = (string) ($config['url'] ?? '');
-            if ($url === '' || ! filter_var($url, FILTER_VALIDATE_URL)) {
+            $hasWallpaperId = isset($config['wallpaper_id']) && is_numeric($config['wallpaper_id']);
+            $validUrl = $url !== '' && (str_starts_with($url, '/api/messenger/wallpapers/') || filter_var($url, FILTER_VALIDATE_URL));
+            if (! $validUrl && ! $hasWallpaperId) {
                 return null;
             }
-            $out['url'] = mb_substr($url, 0, 1000);
-            if (isset($config['wallpaper_id']) && is_numeric($config['wallpaper_id'])) {
+            if ($validUrl) {
+                $out['url'] = mb_substr($url, 0, 1000);
+            }
+            if ($hasWallpaperId) {
                 $out['wallpaper_id'] = (int) $config['wallpaper_id'];
             }
         }
@@ -3334,7 +3409,7 @@ class MessengerService
             'auto_download_photos', 'auto_download_videos', 'auto_download_files',
             'auto_download_voice', 'auto_download_audio',
             'wallpaper', 'wallpaper_config',
-            'theme', 'locale', 'show_online', 'show_last_seen', 'show_phone', 'show_email',
+            'theme', 'locale', 'show_online', 'show_last_seen', 'show_phone', 'show_email', 'show_profile_chat',
         ]));
 
         // Map legacy booleans → Telegram-style rules when clients still send them.
@@ -3454,6 +3529,103 @@ class MessengerService
         return Message::query()
             ->visibleTo($user)
             ->findOrFail($messageId);
+    }
+
+    /**
+     * Resolve a visible message across Redis hot outbox and Postgres, and
+     * flush it into Postgres immediately when an operation requires a DB FK/row.
+     */
+    public function resolveDurableVisibleMessage(User $user, int $messageId): Message
+    {
+        $message = $this->resolveVisibleMessageOrFail($user, $messageId);
+        if ($message->exists) {
+            return $message;
+        }
+
+        $hot = $this->outbox->getHotMessage($messageId);
+        if (is_array($hot)) {
+            DB::transaction(function () use ($hot) {
+                $this->outbox->persistHotMessageRow($hot, [], true);
+            });
+        }
+
+        return $this->visibleMessageOrFail($user, $messageId);
+    }
+
+    protected function resolveVisibleMessageOrFail(User $user, int $messageId): Message
+    {
+        $resolved = $this->resolveVisibleMessagesForUser($user, [$messageId]);
+        $message = $resolved->get($messageId);
+        if (! $message) {
+            throw (new ModelNotFoundException)->setModel(Message::class, [$messageId]);
+        }
+
+        return $message;
+    }
+
+    /**
+     * Resolve messages visible to $user across both the Redis hot outbox and Postgres.
+     *
+     * @param  int[]  $messageIds
+     * @return \Illuminate\Support\Collection<int, Message>
+     */
+    protected function resolveVisibleMessagesForUser(User $user, array $messageIds): \Illuminate\Support\Collection
+    {
+        $uniqueIds = collect($messageIds)->map(fn ($id) => (int) $id)->filter(fn ($id) => $id > 0)->unique()->values();
+        $resolved = collect();
+        if ($uniqueIds->isEmpty()) {
+            return $resolved;
+        }
+
+        $missingIds = [];
+        $uid = (int) $user->id;
+        $conversations = [];
+
+        foreach ($uniqueIds as $id) {
+            if ($this->outbox->isActive() && ! $this->outbox->isClearedMessageId($id)) {
+                $hot = $this->outbox->getHotMessage($id);
+                if (is_array($hot) && (int) ($hot['id'] ?? 0) === $id) {
+                    $cid = (int) ($hot['conversation_id'] ?? 0);
+                    $withheld = array_map('intval', is_array($hot['withheld_user_ids'] ?? null) ? $hot['withheld_user_ids'] : []);
+                    $hiddenForMe = in_array($uid, $withheld, true)
+                        || in_array($uid, $this->outbox->getHiddenUserIdsForMessage($id), true)
+                        || DB::table('message_deletions')->where('message_id', $id)->where('user_id', $uid)->exists();
+                    if ($hiddenForMe) {
+                        continue;
+                    }
+                    if ($cid > 0) {
+                        if (! array_key_exists($cid, $conversations)) {
+                            $conversations[$cid] = Conversation::find($cid);
+                        }
+                        $conv = $conversations[$cid];
+                        if ($conv && $conv->hasParticipant($user)) {
+                            $cleared = $this->clearedAtFor($user, $conv);
+                            $created = ! empty($hot['created_at']) ? Carbon::parse($hot['created_at']) : null;
+                            if (! $cleared || ($created && $created->gt($cleared))) {
+                                $hydrated = $this->hydrateMessageRow($user, $hot);
+                                $hydrated->setRelation('conversation', $conv);
+                                $resolved->put($id, $hydrated);
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+            $missingIds[] = $id;
+        }
+
+        if ($missingIds !== []) {
+            $fromDb = Message::query()
+                ->visibleTo($user)
+                ->whereIn('id', $missingIds)
+                ->get()
+                ->keyBy('id');
+            foreach ($fromDb as $id => $row) {
+                $resolved->put((int) $id, $row);
+            }
+        }
+
+        return $resolved;
     }
 
     protected function assertParticipant(User $user, Conversation $conversation): void
@@ -4026,16 +4198,36 @@ class MessengerService
     protected function hotMessagesVisibleTo(User $user, int $conversationId): array
     {
         $rows = $this->outbox->hotMessagesForConversation($conversationId);
-        $uid = (int) $user->id;
+        if ($rows === []) {
+            return [];
+        }
 
-        return array_values(array_filter($rows, function (array $row) use ($uid) {
-            $hidden = $row['withheld_user_ids'] ?? [];
-            if (! is_array($hidden)) {
-                return true;
+        $uid = (int) $user->id;
+        $ids = array_values(array_filter(array_map(fn ($r) => (int) ($r['id'] ?? 0), $rows), fn ($id) => $id > 0));
+        $dbDeleted = $ids !== []
+            ? DB::table('message_deletions')
+                ->where('user_id', $uid)
+                ->whereIn('message_id', $ids)
+                ->pluck('message_id')
+                ->map(fn ($id) => (int) $id)
+                ->flip()
+                ->all()
+            : [];
+
+        return array_values(array_filter($rows, function (array $row) use ($uid, $dbDeleted) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id <= 0 || isset($dbDeleted[$id]) || $this->outbox->isClearedMessageId($id)) {
+                return false;
             }
-            foreach ($hidden as $id) {
-                if ((int) $id === $uid) {
-                    return false;
+            if (in_array($uid, $this->outbox->getHiddenUserIdsForMessage($id), true)) {
+                return false;
+            }
+            $hidden = $row['withheld_user_ids'] ?? [];
+            if (is_array($hidden)) {
+                foreach ($hidden as $hid) {
+                    if ((int) $hid === $uid) {
+                        return false;
+                    }
                 }
             }
 

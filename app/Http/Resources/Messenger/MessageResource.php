@@ -3,6 +3,7 @@
 namespace App\Http\Resources\Messenger;
 
 use App\Models\User;
+use App\Services\Messenger\MessengerCloudCipher;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -28,15 +29,18 @@ class MessageResource extends JsonResource
         }
         $meta = $this->sanitizeMetaForClient($rawMeta ?: null);
 
+        $isEncrypted = (bool) ($this->is_encrypted ?? false);
+        $body = $this->decryptedCloudBody($this->body, (int) $this->conversation_id, $isEncrypted);
+
         return [
             'id' => $this->id,
             'conversation_id' => $this->conversation_id,
             'user_id' => $this->user_id,
             'client_id' => $this->client_id,
-            'body' => $this->body,
+            'body' => $body,
             'type' => $this->type,
             'media_id' => $this->media_id,
-            'is_encrypted' => (bool) ($this->is_encrypted ?? false),
+            'is_encrypted' => $isEncrypted,
             'sender_device_id' => $this->sender_device_id,
             'e2e' => $this->e2e,
             'is_silent' => (bool) ($this->is_silent ?? false),
@@ -90,13 +94,22 @@ class MessageResource extends JsonResource
                     ? null
                     : $this->sanitizeMetaForClient($replyRaw ?: null, $this->replyTo->id);
 
+                $replyEncrypted = ! $this->replyTo->trashed() && (bool) ($this->replyTo->is_encrypted ?? false);
+                $replyBody = $this->replyTo->trashed()
+                    ? null
+                    : $this->decryptedCloudBody(
+                        $this->replyTo->body,
+                        (int) ($this->replyTo->conversation_id ?? $this->conversation_id),
+                        $replyEncrypted
+                    );
+
                 return [
                     'id' => $this->replyTo->id,
                     'user_id' => $this->replyTo->user_id,
-                    'body' => $this->replyTo->trashed() ? null : $this->replyTo->body,
+                    'body' => $replyBody,
                     'type' => $this->replyTo->trashed() ? null : $this->replyTo->type,
                     'media_id' => $this->replyTo->trashed() ? null : $this->replyTo->media_id,
-                    'is_encrypted' => $this->replyTo->trashed() ? false : (bool) ($this->replyTo->is_encrypted ?? false),
+                    'is_encrypted' => $replyEncrypted,
                     'e2e' => $this->replyTo->trashed() ? null : $this->replyTo->e2e,
                     'sender_device_id' => $this->replyTo->trashed() ? null : $this->replyTo->sender_device_id,
                     'meta' => $replyMeta,
@@ -138,16 +151,6 @@ class MessageResource extends JsonResource
         }
 
         if ($hasMedia && $id) {
-            $publicStickerUrl = null;
-            if (! empty($meta['sticker'])
-                && ! empty($meta['url'])
-                && preg_match('#^https?://#i', (string) $meta['url'])
-                && empty($meta['encrypted'])
-                && (empty($meta['private']) || $meta['private'] === false)
-            ) {
-                $publicStickerUrl = (string) $meta['url'];
-            }
-
             $base = url('/api/messenger/media/'.$id);
             $out['url'] = $base;
             $out['stream'] = [
@@ -155,10 +158,6 @@ class MessageResource extends JsonResource
                 'range' => empty($meta['encrypted']),
                 'hls' => ($meta['hls_status'] ?? null) === 'ready',
             ];
-            // Public stickers also keep CDN url for clients that can load it directly.
-            if ($publicStickerUrl) {
-                $out['cdn_url'] = $publicStickerUrl;
-            }
             if (! empty($meta['thumb_path']) || ! empty($meta['thumb_url'])) {
                 $out['thumb_url'] = $base.'?v=thumb';
             } else {
@@ -191,7 +190,8 @@ class MessageResource extends JsonResource
             if (! empty($meta['shared'])) {
                 $out['shared'] = true;
             }
-            $out['private'] = $publicStickerUrl ? false : true;
+            unset($out['cdn_url']);
+            $out['private'] = true;
         }
 
         // Encrypted media: hide cleartext filename hints if present.
@@ -201,6 +201,18 @@ class MessageResource extends JsonResource
         }
 
         return $out;
+    }
+
+    /**
+     * Decrypt Telegram-style backend cloud ciphertext for authorized viewers.
+     */
+    protected function decryptedCloudBody(?string $body, int $conversationId, bool $isClientEncrypted): ?string
+    {
+        if ($body === null || $body === '' || $isClientEncrypted) {
+            return $body;
+        }
+
+        return app(MessengerCloudCipher::class)->decryptBody($body, $conversationId);
     }
 
     /**

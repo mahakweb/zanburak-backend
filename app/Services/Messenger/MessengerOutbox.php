@@ -497,6 +497,69 @@ class MessengerOutbox
         }
     }
 
+    public function markClearedMessageId(int $messageId): void
+    {
+        if (! $this->isActive() || $messageId <= 0) {
+            return;
+        }
+
+        try {
+            $ttl = (int) config('messenger.outbox_ttl', 86400);
+            $this->redis()->setex($this->clearedMessageKey($messageId), $ttl, '1');
+        } catch (\Throwable $e) {
+            // ignore
+        }
+    }
+
+    /**
+     * Hide a hot-outbox message for one user ("delete for me" before flush).
+     * Stays enforced on Redis reads and merges into withheld_user_ids on DB flush.
+     */
+    public function hideHotMessageForUser(int $conversationId, int $messageId, int $userId): void
+    {
+        if (! $this->isActive() || $messageId <= 0 || $userId <= 0) {
+            return;
+        }
+
+        try {
+            $conn = $this->redis();
+            $ttl = (int) config('messenger.outbox_ttl', 86400);
+            $hiddenKey = $this->hiddenForUserKey($messageId);
+            $conn->sadd($hiddenKey, (string) $userId);
+            $conn->expire($hiddenKey, $ttl);
+
+            $hot = $this->getHotMessage($messageId);
+            if (is_array($hot) && (int) ($hot['conversation_id'] ?? 0) === $conversationId) {
+                $withheld = array_values(array_unique(array_merge(
+                    array_map('intval', is_array($hot['withheld_user_ids'] ?? null) ? $hot['withheld_user_ids'] : []),
+                    [$userId]
+                )));
+                $hot['withheld_user_ids'] = $withheld;
+                $conn->setex($this->hotMessageKey($messageId), $ttl, json_encode($hot, JSON_THROW_ON_ERROR));
+            }
+        } catch (\Throwable $e) {
+            Log::debug('Messenger hot hide-for-user failed: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * @return int[]
+     */
+    public function getHiddenUserIdsForMessage(int $messageId): array
+    {
+        if (! $this->isActive() || $messageId <= 0) {
+            return [];
+        }
+
+        try {
+            $members = $this->redis()->smembers($this->hiddenForUserKey($messageId)) ?: [];
+
+            return array_values(array_unique(array_filter(array_map('intval', $members), fn ($id) => $id > 0)));
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
     /**
      * True when a hot/outbox row is at or before the conversation's last clear.
      */
@@ -599,19 +662,32 @@ class MessengerOutbox
             return;
         }
 
+        $this->persistHotMessageRow($row, $item, false);
+    }
+
+    /**
+     * Persist a hot-outbox message row into Postgres immediately (used by both
+     * batch flush and on-demand operations like pin / unpin / edit / react).
+     */
+    public function persistHotMessageRow(array $row, array $item = [], bool $syncSequence = true): bool
+    {
+        if ($row === []) {
+            return false;
+        }
+
         $messageId = (int) ($row['id'] ?? 0);
         $conversationId = (int) ($row['conversation_id'] ?? 0);
         if ($messageId > 0 && $this->isClearedMessageId($messageId)) {
             $this->forgetHotMessage($conversationId, $messageId);
 
-            return;
+            return false;
         }
         if ($conversationId > 0 && $this->isMessageBeforeConversationClear($conversationId, $row['created_at'] ?? null)) {
             if ($messageId > 0) {
                 $this->forgetHotMessage($conversationId, $messageId);
             }
 
-            return;
+            return false;
         }
 
         $payload = [
@@ -668,7 +744,7 @@ class MessengerOutbox
                 // Another durable id won the client_id race — drop this phantom.
                 $this->forgetHotMessage($conversationId, $messageId);
 
-                return;
+                return false;
             }
 
             // Not durable yet — keep hot cache and re-queue via flush failure.
@@ -688,7 +764,10 @@ class MessengerOutbox
 
         $withheld = array_values(array_unique(array_filter(array_map(
             'intval',
-            $item['withheld_user_ids'] ?? ($row['withheld_user_ids'] ?? [])
+            array_merge(
+                $item['withheld_user_ids'] ?? ($row['withheld_user_ids'] ?? []),
+                $messageId > 0 ? $this->getHiddenUserIdsForMessage($messageId) : []
+            )
         ))));
 
         if (! empty($item['restore_deleted'])) {
@@ -726,6 +805,11 @@ class MessengerOutbox
         }
 
         $this->forgetHotMessage($conversationId, (int) $payload['id']);
+        if ($syncSequence) {
+            $this->syncMessageSequence();
+        }
+
+        return true;
     }
 
     protected function flushEventCreate(array $item): void
@@ -833,6 +917,11 @@ class MessengerOutbox
     protected function clearedMessageKey(int $messageId): string
     {
         return $this->prefix().":cleared:msg:{$messageId}";
+    }
+
+    protected function hiddenForUserKey(int $messageId): string
+    {
+        return $this->prefix().":hidden:msg:{$messageId}";
     }
 
     protected function clearedConversationKey(int $conversationId): string

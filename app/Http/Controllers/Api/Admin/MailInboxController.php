@@ -3,22 +3,244 @@
 namespace App\Http\Controllers\Api\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\MailAccount;
 use App\Services\Mail\ImapMailboxService;
 use App\Services\Mail\MailOutboundService;
+use App\Services\Mail\MailServerProvisioner;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class MailInboxController extends Controller
 {
     public function __construct(
         protected ImapMailboxService $mailbox,
         protected MailOutboundService $outbound,
+        protected MailServerProvisioner $provisioner,
     ) {}
 
-    public function accounts()
+    public function accounts(Request $request)
     {
+        $includeInactive = $request->boolean('all') || $request->boolean('include_inactive');
+
+        if ($includeInactive) {
+            $user = $request->user();
+            $canManageAccounts = $user && $user->hasAnyPermissionName([
+                'mail_accounts.view',
+                'mail_accounts.create',
+                'mail_accounts.update',
+                'mail_accounts.avatar',
+                'mail_accounts.delete',
+                'support.inbox.manage',
+            ]);
+            if (! $canManageAccounts) {
+                return response()->json([
+                    'message' => 'شما دسترسی مدیریت صندوق‌های ایمیل را ندارید.',
+                ], 403);
+            }
+        }
+
         return $this->success([
-            'accounts' => $this->mailbox->listAccounts(),
+            'accounts' => $this->mailbox->listAccounts($includeInactive),
+            'domain' => config('mail-inbox.domain', 'zanburak.ir'),
         ]);
+    }
+
+    public function storeAccount(Request $request)
+    {
+        $validated = $request->validate([
+            'local_part' => ['required', 'string', 'max:64', 'regex:/^[a-z0-9][a-z0-9._-]{0,62}$/i'],
+            'label' => ['required', 'string', 'max:100'],
+            'from_name' => ['nullable', 'string', 'max:150'],
+            'password' => ['required', 'string', 'min:8', 'max:128'],
+            'is_active' => ['nullable', 'boolean'],
+            'quota_mb' => ['nullable', 'integer', 'min:50', 'max:51200'],
+        ], [
+            'local_part.regex' => 'نام کاربری ایمیل فقط می‌تواند شامل حروف انگلیسی، اعداد، نقطه، خط تیره و زیرخط باشد.',
+            'password.min' => 'رمز عبور ایمیل باید حداقل ۸ کاراکتر باشد.',
+        ]);
+
+        $localPart = strtolower(trim($validated['local_part']));
+        $domain = strtolower((string) config('mail-inbox.domain', 'zanburak.ir'));
+        $address = "{$localPart}@{$domain}";
+        $isActive = array_key_exists('is_active', $validated) ? (bool) $validated['is_active'] : true;
+        $quotaMb = (int) ($validated['quota_mb'] ?? 1024);
+
+        $exists = MailAccount::query()
+            ->whereRaw('LOWER(key) = ?', [$localPart])
+            ->orWhereRaw('LOWER(address) = ?', [$address])
+            ->exists();
+
+        if ($exists) {
+            return response()->json([
+                'message' => "ایمیل {$address} قبلاً ثبت شده است.",
+            ], 422);
+        }
+
+        try {
+            $this->provisioner->createOrUpdate($address, $validated['password'], $quotaMb);
+            if (! $isActive) {
+                $this->provisioner->setActive($address, false);
+            }
+
+            $mailAccount = DB::transaction(function () use ($localPart, $address, $validated, $isActive, $quotaMb) {
+                return MailAccount::create([
+                    'key' => $localPart,
+                    'address' => $address,
+                    'label' => trim($validated['label']),
+                    'username' => $address,
+                    'password' => $validated['password'],
+                    'from_name' => isset($validated['from_name']) && trim($validated['from_name']) !== ''
+                        ? trim($validated['from_name'])
+                        : null,
+                    'is_active' => $isActive,
+                    'quota_mb' => $quotaMb,
+                ]);
+            });
+
+            return response()->json([
+                'message' => "صندوق ایمیل {$address} با موفقیت ساخته شد.",
+                'account' => $this->mailbox->serializeAccount($mailAccount),
+            ], 201);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => $e->getMessage() ?: 'ساخت صندوق ایمیل ناموفق بود.',
+            ], 500);
+        }
+    }
+
+    public function updateAccount(Request $request, string $account)
+    {
+        $mailAccount = MailAccount::query()->where('key', $account)->first();
+        if (! $mailAccount) {
+            return response()->json(['message' => 'صندوق ایمیل پیدا نشد.'], 404);
+        }
+
+        $validated = $request->validate([
+            'label' => ['sometimes', 'required', 'string', 'max:100'],
+            'from_name' => ['nullable', 'string', 'max:150'],
+            'password' => ['nullable', 'string', 'min:8', 'max:128'],
+            'is_active' => ['nullable', 'boolean'],
+            'quota_mb' => ['nullable', 'integer', 'min:50', 'max:51200'],
+        ], [
+            'password.min' => 'رمز عبور ایمیل باید حداقل ۸ کاراکتر باشد.',
+        ]);
+
+        try {
+            if (! empty($validated['password'])) {
+                $this->provisioner->updatePassword($mailAccount->address, $validated['password']);
+                $mailAccount->password = $validated['password'];
+                if (! $mailAccount->username) {
+                    $mailAccount->username = $mailAccount->address;
+                }
+            }
+
+            if (array_key_exists('is_active', $validated)) {
+                $nextActive = (bool) $validated['is_active'];
+                if ($nextActive !== (bool) $mailAccount->is_active) {
+                    $this->provisioner->setActive($mailAccount->address, $nextActive);
+                }
+                $mailAccount->is_active = $nextActive;
+            }
+
+            if (array_key_exists('label', $validated)) {
+                $mailAccount->label = trim($validated['label']);
+            }
+
+            if (array_key_exists('from_name', $validated)) {
+                $fromName = trim((string) ($validated['from_name'] ?? ''));
+                $mailAccount->from_name = $fromName !== '' ? $fromName : null;
+            }
+
+            if (array_key_exists('quota_mb', $validated) && $validated['quota_mb'] !== null) {
+                $quotaMb = (int) $validated['quota_mb'];
+                $this->provisioner->setQuota($mailAccount->address, $quotaMb);
+                $mailAccount->quota_mb = $quotaMb;
+            }
+
+            $mailAccount->save();
+
+            return $this->success([
+                'account' => $this->mailbox->serializeAccount($mailAccount),
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => $e->getMessage() ?: 'به‌روزرسانی صندوق ایمیل ناموفق بود.',
+            ], 500);
+        }
+    }
+
+    public function uploadAvatar(Request $request, string $account)
+    {
+        $mailAccount = MailAccount::query()->where('key', $account)->first();
+        if (! $mailAccount) {
+            return response()->json(['message' => 'صندوق ایمیل پیدا نشد.'], 404);
+        }
+
+        $request->validate([
+            'avatar' => ['required', 'image', 'mimes:jpg,jpeg,png,webp,gif', 'max:2048'],
+        ], [
+            'avatar.required' => 'فایل تصویر الزامی است.',
+            'avatar.image' => 'فایل باید یک تصویر باشد.',
+            'avatar.max' => 'حجم تصویر نباید بیشتر از ۲ مگابایت باشد.',
+        ]);
+
+        try {
+            // Delete old avatar if exists
+            if ($mailAccount->avatar_path) {
+                \Illuminate\Support\Facades\Storage::disk('public')->delete($mailAccount->avatar_path);
+            }
+
+            $file = $request->file('avatar');
+            $ext = $file->getClientOriginalExtension() ?: 'jpg';
+            $path = $file->storeAs('mail-avatars', "{$account}.{$ext}", 'public');
+
+            $mailAccount->avatar_path = $path;
+            $mailAccount->save();
+
+            return $this->success([
+                'avatar_url' => $mailAccount->avatarUrl(),
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['message' => 'آپلود تصویر ناموفق بود.'], 500);
+        }
+    }
+
+    public function destroyAccount(string $account)
+    {
+        $mailAccount = MailAccount::query()->where('key', $account)->first();
+        if (! $mailAccount) {
+            return response()->json(['message' => 'صندوق ایمیل پیدا نشد.'], 404);
+        }
+
+        if (strtolower($mailAccount->address) === strtolower((string) config('mail.from.address'))) {
+            return response()->json([
+                'message' => 'امکان حذف ایمیل اصلی سیستم وجود ندارد؛ می‌توانید آن را ویرایش یا غیرفعال کنید.',
+            ], 422);
+        }
+
+        try {
+            $this->provisioner->delete($mailAccount->address);
+            // Delete avatar file if exists
+            if ($mailAccount->avatar_path) {
+                \Illuminate\Support\Facades\Storage::disk('public')->delete($mailAccount->avatar_path);
+            }
+            $mailAccount->delete();
+
+            return $this->success([
+                'deleted' => true,
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+
+            return response()->json([
+                'message' => $e->getMessage() ?: 'حذف صندوق ایمیل ناموفق بود.',
+            ], 500);
+        }
     }
 
     public function folders(string $account)

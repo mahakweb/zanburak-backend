@@ -209,10 +209,33 @@ class MessengerCryptoService
             ->active()
             ->get();
 
+        $identities = MessengerUserIdentity::query()
+            ->whereIn('user_id', $userIds)
+            ->get()
+            ->keyBy('user_id');
+
         $out = [];
+        $seenUsers = [];
         foreach ($devices as $device) {
             $otp = $this->peekOneTimePrekey($device);
-            $out[] = $device->toPublicBundle($otp);
+            $bundle = $device->toPublicBundle($otp);
+            $ident = $identities->get($device->user_id);
+            if ($ident?->agreement_public) {
+                $bundle['identity_agreement_public'] = $ident->agreement_public;
+            }
+            $seenUsers[(int) $device->user_id] = true;
+            $out[] = $bundle;
+        }
+
+        foreach ($identities as $uid => $ident) {
+            if (! isset($seenUsers[(int) $uid]) && $ident->agreement_public) {
+                $out[] = [
+                    'user_id' => (int) $uid,
+                    'device_id' => '__identity__',
+                    'is_identity_only' => true,
+                    'identity_agreement_public' => $ident->agreement_public,
+                ];
+            }
         }
 
         return $out;
@@ -337,15 +360,18 @@ class MessengerCryptoService
         $this->requireOwnDevice($user, $senderDeviceId);
 
         $written = 0;
-        $notify = false;
+        $notifyUserIds = [];
 
-        DB::transaction(function () use ($user, $senderDeviceId, $entries, &$written, &$notify) {
+        DB::transaction(function () use ($user, $senderDeviceId, $entries, &$written, &$notifyUserIds) {
             foreach ($entries as $entry) {
                 $conversationId = (int) ($entry['conversation_id'] ?? 0);
                 $keyVersion = (int) ($entry['key_version'] ?? 0);
+                $rawTag = trim((string) ($entry['key_tag'] ?? 'default'));
+                $keyTag = $rawTag !== '' ? mb_substr($rawTag, 0, 32) : 'default';
+                $targetUserId = isset($entry['user_id']) ? (int) $entry['user_id'] : (int) $user->id;
                 $ciphertext = (string) ($entry['ciphertext'] ?? '');
 
-                if ($conversationId < 1 || $keyVersion < 1 || $ciphertext === '') {
+                if ($conversationId < 1 || $keyVersion < 1 || $targetUserId < 1 || $ciphertext === '') {
                     continue;
                 }
 
@@ -360,11 +386,19 @@ class MessengerCryptoService
                     continue;
                 }
 
+                if ($targetUserId !== (int) $user->id) {
+                    $targetUser = User::query()->find($targetUserId);
+                    if (! $targetUser || ! $conversation->hasParticipant($targetUser)) {
+                        continue;
+                    }
+                }
+
                 MessengerE2eKeyVault::query()->updateOrCreate(
                     [
-                        'user_id' => $user->id,
+                        'user_id' => $targetUserId,
                         'conversation_id' => $conversationId,
                         'key_version' => $keyVersion,
+                        'key_tag' => $keyTag,
                     ],
                     [
                         'sender_device_id' => $senderDeviceId,
@@ -372,12 +406,12 @@ class MessengerCryptoService
                     ]
                 );
                 $written++;
-                $notify = true;
+                $notifyUserIds[$targetUserId] = true;
             }
         });
 
-        if ($notify) {
-            $this->emitCryptoEvent((int) $user->id, [
+        foreach (array_keys($notifyUserIds) as $uid) {
+            $this->emitCryptoEvent((int) $uid, [
                 'type' => 'e2e.vault',
             ]);
         }
@@ -400,10 +434,11 @@ class MessengerCryptoService
             $q->where('conversation_id', $conversationId);
         }
 
-        return $q->limit(500)->get()->map(fn (MessengerE2eKeyVault $row) => [
+        return $q->limit(5000)->get()->map(fn (MessengerE2eKeyVault $row) => [
             'id' => $row->id,
             'conversation_id' => (int) $row->conversation_id,
             'key_version' => (int) $row->key_version,
+            'key_tag' => $row->key_tag ?? 'default',
             'ciphertext' => $row->ciphertext,
             'sender_device_id' => $row->sender_device_id,
             'updated_at' => $row->updated_at?->toIso8601String(),

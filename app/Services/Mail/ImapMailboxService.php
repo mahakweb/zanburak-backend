@@ -17,6 +17,7 @@ class ImapMailboxService
     public function __construct(
         protected MailHtmlSanitizer $htmlSanitizer,
         protected MailMimeDecoder $mimeDecoder,
+        protected MailServerProvisioner $provisioner,
     ) {}
 
     public function resolveAccount(string $key): MailAccount
@@ -27,21 +28,50 @@ class ImapMailboxService
             ->firstOrFail();
     }
 
-    public function listAccounts(): array
+    public function listAccounts(bool $includeInactive = false): array
     {
+        $usageMap = $this->provisioner->getUsageMap();
+
         return MailAccount::query()
-            ->where('is_active', true)
+            ->when(! $includeInactive, fn ($q) => $q->where('is_active', true))
             ->orderBy('id')
             ->get()
-            ->map(fn (MailAccount $account) => [
-                'key' => $account->key,
-                'address' => $account->address,
-                'label' => $account->label,
-                'from_name' => $account->displayFromName(),
-                'is_configured' => $account->isConfigured(),
-            ])
+            ->map(function (MailAccount $account) use ($usageMap) {
+                $usage = $usageMap[strtolower($account->address)] ?? null;
+
+                return $this->serializeAccount($account, $usage);
+            })
             ->values()
             ->all();
+    }
+
+    public function serializeAccount(MailAccount $account, ?array $usage = null): array
+    {
+        $quotaMb = (int) ($account->quota_mb ?: 1024);
+        $usedKb = (int) ($usage['used_kb'] ?? 0);
+        $usedMb = round($usedKb / 1024, 2);
+        $limitKb = (int) ($usage['limit_kb'] ?? ($quotaMb * 1024));
+        if ($limitKb <= 0) {
+            $limitKb = $quotaMb * 1024;
+        }
+        $usagePercent = $limitKb > 0 ? min(100, round(($usedKb / $limitKb) * 100, 1)) : 0;
+
+        return [
+            'id' => $account->id,
+            'key' => $account->key,
+            'address' => $account->address,
+            'label' => $account->label,
+            'from_name' => $account->displayFromName(),
+            'custom_from_name' => $account->from_name,
+            'avatar_url' => $account->avatarUrl(),
+            'quota_mb' => $quotaMb,
+            'used_kb' => $usedKb,
+            'used_mb' => $usedMb,
+            'usage_percent' => $usagePercent,
+            'is_active' => (bool) $account->is_active,
+            'is_configured' => $account->isConfigured(),
+            'has_custom_password' => filled($account->password),
+        ];
     }
 
     public function listFolders(MailAccount $account): array
@@ -132,6 +162,7 @@ class ImapMailboxService
             $folder = $client->getFolderByPath($folderPath);
             $query = $folder->query()
                 ->all()
+                ->setFetchOrder('desc')
                 ->setFetchBody(true)
                 ->setFetchFlags(true)
                 ->leaveUnread();
@@ -150,15 +181,18 @@ class ImapMailboxService
             $perPage = max(1, min(50, (int) ($params['perPage'] ?? 20)));
             $page = max(1, (int) ($params['page'] ?? 1));
 
-            $messages = $query
+            $collection = $query
                 ->limit($perPage, $page)
-                ->get()
+                ->get();
+
+            $messages = $collection
                 ->sortByDesc(fn (Message $message) => $this->messageTimestamp($message));
 
             $items = $messages->map(fn (Message $message) => $this->serializeListMessage($message, $folderPath, $account))->values()->all();
 
             $status = $this->safeFolderStatus($folder);
-            $total = (int) ($status['messages'] ?? count($items));
+            $matchedTotal = method_exists($collection, 'total') ? $collection->total() : null;
+            $total = (int) ($matchedTotal ?? ($status['messages'] ?? count($items)));
             $lastPage = max(1, (int) ceil($total / $perPage));
 
             return [
@@ -338,6 +372,7 @@ class ImapMailboxService
             'password' => $credentials['password'],
             'protocol' => $imap['protocol'] ?? 'imap',
             'options' => [
+                'fetch_order' => 'desc',
                 'common_folders' => [
                     'sent' => $this->firstAlias('sent'),
                     'trash' => $this->firstAlias('trash'),
@@ -733,7 +768,7 @@ class ImapMailboxService
 
         $hints = [
             'اگر روی کامپیوتر شخصی (لوکال) تست می‌کنید: احتمالاً ISP یا فایروال ویندوز پورت ۹۹۳ را می‌بندد — بک‌اند را روی همان سرور سایت (production) اجرا کنید.',
-            'در cPanel مطمئن شوید IMAP فعال است و رمز ایمیل درست است (MAIL_INBOX_DEFAULT_PASSWORD).',
+            'روی سرور اصلی مطمئن شوید سرویس‌های Postfix و Dovecot فعال هستند و رمز صندوق ایمیل درست است.',
             'یوزرنیم باید کل ایمیل باشد، مثلاً admin@zanburak.ir',
         ];
 

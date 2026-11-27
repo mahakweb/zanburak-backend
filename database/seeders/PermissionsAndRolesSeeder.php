@@ -99,6 +99,9 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'seo_viewer', 'label' => 'مشاهده‌گر SEO', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'seo_editor', 'label' => 'ویرایشگر SEO', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'security_admin', 'label' => 'مدیر امنیت/دسترسی‌ها', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_manager', 'label' => 'مدیر کامل ایمیل‌ها (صندوق و اکانت‌ها)', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_accounts_manager', 'label' => 'مدیر اکانت‌های ایمیل', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_operator', 'label' => 'اپراتور صندوق ایمیل', 'created_at' => $now, 'updated_at' => $now],
         ];
 
         DB::table('roles')->upsert($roles, ['name'], ['label', 'updated_at']);
@@ -545,12 +548,20 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'seo.view', 'label' => 'مشاهده SEO', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'seo.update', 'label' => 'ویرایش SEO', 'created_at' => $now, 'updated_at' => $now],
 
-            // Support inbox (site mailboxes)
-            ['name' => 'support.inbox.view', 'label' => 'مشاهده صندوق ایمیل', 'created_at' => $now, 'updated_at' => $now],
+            // Support inbox (site mailboxes: read / send / reply / move / delete)
+            ['name' => 'support.inbox.view', 'label' => 'مشاهده صندوق ایمیل و دریافت ایمیل‌ها', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'support.inbox.reply', 'label' => 'پاسخ به ایمیل‌های دریافتی', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'support.inbox.send', 'label' => 'ارسال ایمیل جدید', 'created_at' => $now, 'updated_at' => $now],
-            ['name' => 'support.inbox.delete', 'label' => 'حذف ایمیل', 'created_at' => $now, 'updated_at' => $now],
-            ['name' => 'support.inbox.move', 'label' => 'انتقال ایمیل بین پوشه‌ها', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'support.inbox.delete', 'label' => 'حذف ایمیل از صندوق', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'support.inbox.move', 'label' => 'انتقال ایمیل بین پوشه‌ها (آرشیو/اسپم)', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'support.inbox.manage', 'label' => 'مدیریت کامل صندوق‌های ایمیل (دسترسی جامع)', 'created_at' => $now, 'updated_at' => $now],
+
+            // Mail accounts management (granular CRUD + avatar + quota)
+            ['name' => 'mail_accounts.view', 'label' => 'مشاهده لیست اکانت‌های ایمیل و حجم‌ها', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_accounts.create', 'label' => 'ایجاد اکانت ایمیل جدید', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_accounts.update', 'label' => 'ویرایش اکانت ایمیل (نام، رمز، وضعیت، حجم)', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_accounts.avatar', 'label' => 'تغییر تصویر پروفایل اکانت ایمیل', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'mail_accounts.delete', 'label' => 'حذف اکانت ایمیل', 'created_at' => $now, 'updated_at' => $now],
         ];
 
         DB::table('permissions')->upsert($permissions, ['name'], ['label', 'updated_at']);
@@ -1462,6 +1473,30 @@ class PermissionsAndRolesSeeder extends Seeder
                 'levels.view',
                 'statuses.view',
                 'paths.view',
+            ],
+
+            'mail_manager' => [
+                'dashboard.view',
+                'support.inbox.*',
+                'mail_accounts.*',
+            ],
+
+            'mail_accounts_manager' => [
+                'dashboard.view',
+                'mail_accounts.view',
+                'mail_accounts.create',
+                'mail_accounts.update',
+                'mail_accounts.avatar',
+                'mail_accounts.delete',
+            ],
+
+            'mail_operator' => [
+                'dashboard.view',
+                'support.inbox.view',
+                'support.inbox.reply',
+                'support.inbox.send',
+                'support.inbox.delete',
+                'support.inbox.move',
             ],
         ];
 

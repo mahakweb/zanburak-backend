@@ -72,7 +72,7 @@ class ProcessMessengerMedia implements ShouldQueue
 
     protected function extractMetadata(MessengerMedia $media): void
     {
-        $disk = $media->disk ?: config('messenger.media.disk', 'static');
+        $disk = $media->disk ?: config('messenger.media.disk', 'dl');
         try {
             $ffmpeg = FFMpeg::fromDisk($disk)->open($media->path);
             $duration = null;
@@ -142,7 +142,7 @@ class ProcessMessengerMedia implements ShouldQueue
             return;
         }
 
-        $disk = $media->disk ?: config('messenger.media.disk', 'static');
+        $disk = $media->disk ?: config('messenger.media.disk', 'dl');
         $folder = dirname($media->path);
         $thumbPath = $folder.'/'.Str::uuid()->toString().'_vthumb.jpg';
 
@@ -177,7 +177,7 @@ class ProcessMessengerMedia implements ShouldQueue
 
         $media->forceFill(['hls_status' => 'processing'])->saveQuietly();
 
-        $disk = $media->disk ?: config('messenger.media.disk', 'static');
+        $disk = $media->disk ?: config('messenger.media.disk', 'dl');
         $hlsRoot = dirname($media->path).'/hls_'.$media->uuid;
         $masterPlaylist = $hlsRoot.'/playlist.m3u8';
 

@@ -10,9 +10,11 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Services\Messenger\GroupChannelService;
 use App\Services\Messenger\GroupPermissionService;
+use App\Services\Messenger\MessengerMediaDeliveryService;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class GroupChannelController extends Controller
 {
@@ -162,6 +164,31 @@ class GroupChannelController extends Controller
         }
 
         return response()->json(new ConversationResource($conversation));
+    }
+
+    public function streamImage(
+        Request $request,
+        Conversation $conversation,
+        string $kind,
+        string $asset,
+        MessengerMediaDeliveryService $delivery
+    ): StreamedResponse|JsonResponse {
+        $user = $request->user();
+        if (! $conversation->isCommunity() || (! $conversation->is_public && ! $conversation->hasParticipant($user))) {
+            return response()->json(['message' => 'Forbidden'], 403);
+        }
+
+        $cleanAsset = ltrim(str_replace('\\', '/', $asset), '/');
+        if ($cleanAsset === '' || str_contains($cleanAsset, '..')) {
+            return response()->json(['message' => 'Invalid path'], 400);
+        }
+
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
+        $privateRoot = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
+        $sub = $kind === 'cover' ? 'covers' : 'avatars';
+        $path = $privateRoot.'/'.$sub.'/'.$cleanAsset;
+
+        return $delivery->streamAssetPath($request, $diskName, $path);
     }
 
     // -------------------------------------------------------------------------
@@ -723,16 +750,24 @@ class GroupChannelController extends Controller
         ]);
     }
 
-    public function react(Request $request, Message $message): JsonResponse
+    public function react(Request $request, int|string $message): JsonResponse
     {
         if (! $this->systemConfig->bool('allow_reactions')) {
             return response()->json(['message' => 'واکنش به پیام غیرفعال است.'], 403);
         }
 
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
+        }
+
         $request->validate(['emoji' => 'required|string|max:32']);
 
         try {
-            $result = $this->groups->toggleReaction($request->user(), $message, $request->input('emoji'));
+            $msg = app(\App\Services\Messenger\MessengerService::class)
+                ->resolveDurableVisibleMessage($request->user(), (int) $message);
+            $result = $this->groups->toggleReaction($request->user(), $msg, $request->input('emoji'));
+        } catch (ModelNotFoundException $e) {
+            return response()->json(['message' => 'Message not found'], 404);
         } catch (\InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (\RuntimeException $e) {
@@ -742,10 +777,16 @@ class GroupChannelController extends Controller
         return response()->json($result);
     }
 
-    public function view(Request $request, Message $message): JsonResponse
+    public function view(Request $request, int|string $message): JsonResponse
     {
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Not found'], 404);
+        }
+
         try {
-            $count = $this->groups->recordView($request->user(), $message);
+            $msg = app(\App\Services\Messenger\MessengerService::class)
+                ->resolveDurableVisibleMessage($request->user(), (int) $message);
+            $count = $this->groups->recordView($request->user(), $msg);
         } catch (ModelNotFoundException $e) {
             return response()->json(['message' => 'Not found'], 404);
         }

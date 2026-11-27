@@ -509,6 +509,10 @@ Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin
     // Mail client (live IMAP — no local message storage)
     Route::prefix('mail')->as('mail.')->group(function () {
         Route::get('/accounts', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'accounts'])->name('accounts');
+        Route::post('/accounts', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'storeAccount'])->name('accounts.store');
+        Route::post('/accounts/{account}/update', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'updateAccount'])->name('accounts.update');
+        Route::post('/accounts/{account}/avatar', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'uploadAvatar'])->name('accounts.avatar');
+        Route::delete('/accounts/{account}', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'destroyAccount'])->name('accounts.destroy');
         Route::get('/{account}/folders', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'folders'])->name('folders');
         Route::get('/{account}/stats', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'stats'])->name('stats');
         Route::post('/{account}/messages', [\App\Http\Controllers\Api\Admin\MailInboxController::class, 'index'])->name('messages.index');

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Storage;
 
 class MailAccount extends Model
 {
@@ -10,29 +11,51 @@ class MailAccount extends Model
         'key',
         'address',
         'label',
+        'username',
+        'password',
+        'from_name',
+        'avatar_path',
+        'quota_mb',
         'is_active',
+    ];
+
+    protected $hidden = [
+        'password',
     ];
 
     protected $casts = [
         'is_active' => 'boolean',
+        'quota_mb' => 'integer',
+        'password' => 'encrypted',
     ];
+
+    public function avatarUrl(): ?string
+    {
+        if (! $this->avatar_path) {
+            return null;
+        }
+
+        return Storage::disk('public')->url($this->avatar_path);
+    }
 
     public function credentials(): ?array
     {
         $config = config("mail-inbox.accounts.{$this->key}");
+        $config = is_array($config) ? $config : [];
 
-        if (! is_array($config)) {
-            return null;
-        }
-
-        $username = $config['username'] ?? null;
-        $password = $config['password'] ?? null;
+        $username = $this->username ?: ($config['username'] ?? $this->address);
+        $password = $this->password ?: ($config['password'] ?? config('mail-inbox.default_password'));
 
         if (! $username || ! $password) {
             return null;
         }
 
-        return $config;
+        return [
+            'address' => $this->address,
+            'label' => $this->label,
+            'username' => $username,
+            'password' => $password,
+        ];
     }
 
     public function isConfigured(): bool
@@ -42,6 +65,10 @@ class MailAccount extends Model
 
     public function displayFromName(): string
     {
+        if (is_string($this->from_name) && trim($this->from_name) !== '') {
+            return trim($this->from_name);
+        }
+
         $configured = config("mail-inbox.accounts.{$this->key}.from_name");
         if (is_string($configured) && trim($configured) !== '') {
             return trim($configured);

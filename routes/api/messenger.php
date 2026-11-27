@@ -64,6 +64,10 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
 
         Route::put('/conversations/{conversation}/info', [GroupChannelController::class, 'update'])->name('conversations.info');
         Route::post('/conversations/{conversation}/image', [GroupChannelController::class, 'uploadImage'])->name('conversations.image');
+        Route::get('/conversations/{conversation}/image/{kind}/{asset}', [GroupChannelController::class, 'streamImage'])
+            ->where('kind', 'avatar|cover')
+            ->where('asset', '.+')
+            ->name('conversations.image.show');
         Route::get('/conversations/{conversation}/members', [GroupChannelController::class, 'members'])->name('conversations.members');
         Route::get('/conversations/{conversation}/members/{userId}', [GroupChannelController::class, 'memberProfile'])->name('conversations.members.show');
         Route::put('/conversations/{conversation}/members/{userId}', [GroupChannelController::class, 'updateMember'])->name('conversations.members.update');
@@ -139,9 +143,11 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::put('/settings', [MessengerController::class, 'updateSettings'])->name('settings.update');
         Route::get('/wallpapers', [MessengerController::class, 'listWallpapers'])->name('wallpapers.index');
         Route::post('/wallpapers', [MessengerController::class, 'uploadWallpaper'])->middleware('throttle:messenger.send')->name('wallpapers.upload');
+        Route::get('/wallpapers/{wallpaper}/image', [MessengerController::class, 'streamWallpaper'])->name('wallpapers.image');
+        Route::get('/wallpapers/{wallpaper}/thumb', [MessengerController::class, 'streamWallpaperThumb'])->name('wallpapers.thumb');
         Route::delete('/wallpapers/{wallpaper}', [MessengerController::class, 'deleteWallpaper'])->middleware('throttle:messenger.destructive')->name('wallpapers.delete');
 
-        // Sticker packs (static-hosted assets; install by pack id per user)
+        // Sticker packs (private dl-hosted assets served via authenticated messenger proxy)
         Route::get('/sticker-packs', [StickerPackController::class, 'index'])->name('sticker-packs.index');
         Route::post('/sticker-packs', [StickerPackController::class, 'store'])->middleware('throttle:messenger.send')->name('sticker-packs.store');
         Route::get('/sticker-packs/{uuid}', [StickerPackController::class, 'show'])->name('sticker-packs.show');
@@ -150,6 +156,7 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::post('/sticker-packs/{uuid}/stickers', [StickerPackController::class, 'addStickers'])->middleware('throttle:messenger.send')->name('sticker-packs.stickers.add');
         Route::post('/sticker-packs/{uuid}/install', [StickerPackController::class, 'install'])->name('sticker-packs.install');
         Route::delete('/sticker-packs/{uuid}/install', [StickerPackController::class, 'uninstall'])->name('sticker-packs.uninstall');
+        Route::get('/stickers/{stickerUuid}/image', [StickerPackController::class, 'streamSticker'])->name('stickers.image');
         Route::put('/stickers/{stickerUuid}', [StickerPackController::class, 'updateSticker'])->name('stickers.update');
         Route::delete('/stickers/{stickerUuid}', [StickerPackController::class, 'destroySticker'])->middleware('throttle:messenger.destructive')->name('stickers.destroy');
 

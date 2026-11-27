@@ -336,6 +336,8 @@ class MessengerCryptoController extends Controller
             'entries' => 'required|array|min:1|max:200',
             'entries.*.conversation_id' => 'required|integer|min:1',
             'entries.*.key_version' => 'required|integer|min:1',
+            'entries.*.key_tag' => 'sometimes|nullable|string|max:32',
+            'entries.*.user_id' => 'sometimes|nullable|integer|min:1',
             'entries.*.ciphertext' => 'required|string|max:16384',
         ]);
 

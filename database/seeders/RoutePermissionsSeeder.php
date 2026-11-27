@@ -708,9 +708,17 @@ class RoutePermissionsSeeder extends Seeder
         $supportInboxSend = ['support.inbox.send'];
         $supportInboxDelete = ['support.inbox.delete'];
         $supportInboxMove = ['support.inbox.move'];
+        $mailAccountsView = [
+            'mail_accounts.view',
+            'mail_accounts.create',
+            'mail_accounts.update',
+            'mail_accounts.avatar',
+            'mail_accounts.delete',
+            'support.inbox.manage',
+        ];
 
+        $assign('api.admin.mail.accounts', array_merge($supportInboxView, $mailAccountsView));
         $assign([
-            'api.admin.mail.accounts',
             'api.admin.mail.folders',
             'api.admin.mail.stats',
             'api.admin.mail.messages.index',
@@ -719,10 +727,14 @@ class RoutePermissionsSeeder extends Seeder
             'api.admin.mail.messages.mark-read',
             'api.admin.mail.messages.mark-unread',
         ], $supportInboxView);
+        $assign('api.admin.mail.accounts.store', ['mail_accounts.create', 'support.inbox.manage']);
+        $assign('api.admin.mail.accounts.update', ['mail_accounts.update', 'support.inbox.manage']);
+        $assign('api.admin.mail.accounts.avatar', ['mail_accounts.avatar', 'mail_accounts.update', 'support.inbox.manage']);
+        $assign('api.admin.mail.accounts.destroy', ['mail_accounts.delete', 'support.inbox.manage']);
         $assign('api.admin.mail.messages.reply', $supportInboxReply);
         $assign('api.admin.mail.compose', $supportInboxSend);
-        $assign('api.admin.mail.messages.delete', array_merge($supportInboxView, $supportInboxDelete));
-        $assign('api.admin.mail.messages.move', array_merge($supportInboxView, $supportInboxMove));
+        $assign('api.admin.mail.messages.delete', $supportInboxDelete);
+        $assign('api.admin.mail.messages.move', $supportInboxMove);
 
         return $map;
     }

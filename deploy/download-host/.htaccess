@@ -10,7 +10,10 @@
     # 1. Route signed media-stream URLs directly to index.php
     RewriteRule ^media-stream/([^/]+)/([^/]+)/(.*)$ index.php?stream=1&token=$1&expires=$2&path=$3 [QSA,L]
 
-    # 2. Block direct unauthenticated access to video & download directories
+    # 2. Block all direct HTTP access to private messenger storage.
+    RewriteRule ^private/ - [F,L]
+
+    # 3. Block direct unauthenticated access to video & download directories
     # Any direct attempt to load /stream/..., /download/..., /trailer/..., /raw/...
     # without going through /media-stream/... or with a valid token query is blocked.
     RewriteCond %{REQUEST_URI} ^/(stream|trailer|download|raw)/ [NC]

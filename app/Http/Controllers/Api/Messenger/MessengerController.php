@@ -8,7 +8,9 @@ use App\Http\Resources\Messenger\MessageResource;
 use App\Http\Resources\Messenger\UserBriefResource;
 use App\Models\Conversation;
 use App\Models\Message;
+use App\Models\MessengerConversationWallpaper;
 use App\Models\MessengerWallpaper;
+use App\Services\Messenger\MessengerMediaDeliveryService;
 use App\Services\Messenger\MessengerService;
 use App\Services\Messenger\MessengerSystemConfig;
 use App\Services\Messenger\PrivacyService;
@@ -17,6 +19,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class MessengerController extends Controller
 {
@@ -134,6 +137,12 @@ class MessengerController extends Controller
         }
 
         $conversation = $this->messenger->getOrCreateSavedConversation($request->user());
+        $conversation->load([
+            'users:id,first_name,last_name,username,profile_pic,last_seen',
+            'users.messengerSettings',
+        ]);
+        $lastVisible = $this->messenger->lastVisibleMessageFor($request->user(), $conversation);
+        $conversation->setRelation('lastMessage', $lastVisible);
         $conversation->setResponseAttribute('unread_count', 0);
 
         return response()->json(new ConversationResource($conversation));
@@ -180,6 +189,8 @@ class MessengerController extends Controller
                 $conversation->setResponseAttribute('my_role', null);
                 $conversation->setResponseAttribute('permissions', []);
                 $conversation->setResponseAttribute('is_preview', true);
+                app(\App\Services\Messenger\GroupChannelService::class)
+                    ->attachPreviewContext($user, $conversation);
             }
         }
 
@@ -697,6 +708,8 @@ class MessengerController extends Controller
             'message_ids' => 'required|array|min:1|max:50',
             'message_ids.*' => 'integer',
             'drop_author' => 'sometimes|boolean',
+            'client_ids' => 'sometimes|array|max:50',
+            'client_ids.*' => 'nullable|string|max:64',
         ]);
 
         try {
@@ -704,7 +717,8 @@ class MessengerController extends Controller
                 $request->user(),
                 $request->input('message_ids'),
                 $conversation,
-                $request->boolean('drop_author', false)
+                $request->boolean('drop_author', false),
+                $request->input('client_ids', [])
             );
         } catch (ModelNotFoundException $e) {
             return response()->json(['message' => 'Message not found'], 404);
@@ -760,10 +774,14 @@ class MessengerController extends Controller
         return response()->json(['deleted' => $deleted]);
     }
 
-    public function editMessage(Request $request, Message $message): JsonResponse
+    public function editMessage(Request $request, int|string $message): JsonResponse
     {
         if (! $this->systemConfig->bool('allow_edit_messages')) {
             return response()->json(['message' => 'ویرایش پیام غیرفعال است.'], 403);
+        }
+
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
         }
 
         $maxLen = (int) config('messenger.e2e.max_ciphertext_length', 65536);
@@ -775,20 +793,18 @@ class MessengerController extends Controller
         ]);
 
         $window = $this->systemConfig->int('edit_window_minutes');
-        if ($window > 0 && $message->created_at && $message->created_at->lt(now()->subMinutes($window))) {
-            return response()->json(['message' => "مهلت ویرایش پیام ({$window} دقیقه) به پایان رسیده است."], 403);
-        }
 
         try {
-            $message = $this->messenger->editMessage(
+            $message = $this->messenger->editMessageById(
                 $request->user(),
-                $message,
+                (int) $message,
                 (string) $request->input('body', ''),
                 [
                     'is_encrypted' => $request->boolean('is_encrypted'),
                     'sender_device_id' => $request->input('sender_device_id'),
                     'e2e' => $request->input('e2e'),
-                ]
+                ],
+                $window
             );
         } catch (\InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
@@ -801,18 +817,22 @@ class MessengerController extends Controller
         return response()->json(new MessageResource($message));
     }
 
-    public function deleteMessage(Request $request, Message $message): JsonResponse
+    public function deleteMessage(Request $request, int|string $message): JsonResponse
     {
         if (! $this->systemConfig->bool('allow_delete_messages')) {
             return response()->json(['message' => 'حذف پیام غیرفعال است.'], 403);
         }
 
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
+        }
+
         $request->validate(['scope' => 'sometimes|in:me,everyone']);
 
         try {
-            $this->messenger->deleteMessage(
+            $this->messenger->deleteMessageById(
                 $request->user(),
-                $message,
+                (int) $message,
                 $request->input('scope', 'everyone')
             );
         } catch (ModelNotFoundException $e) {
@@ -837,18 +857,22 @@ class MessengerController extends Controller
         ]);
     }
 
-    public function pinMessage(Request $request, Message $message): JsonResponse
+    public function pinMessage(Request $request, int|string $message): JsonResponse
     {
         if (! $this->systemConfig->bool('allow_pin_messages')) {
             return response()->json(['message' => 'سنجاق پیام غیرفعال است.'], 403);
         }
 
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
+        }
+
         $request->validate(['for_everyone' => 'sometimes|boolean']);
 
         try {
-            $this->messenger->pinMessage(
+            $this->messenger->pinMessageById(
                 $request->user(),
-                $message,
+                (int) $message,
                 $request->boolean('for_everyone', false)
             );
         } catch (ModelNotFoundException $e) {
@@ -860,14 +884,18 @@ class MessengerController extends Controller
         return response()->json(['ok' => true]);
     }
 
-    public function unpinMessage(Request $request, Message $message): JsonResponse
+    public function unpinMessage(Request $request, int|string $message): JsonResponse
     {
         if (! $this->systemConfig->bool('allow_pin_messages')) {
             return response()->json(['message' => 'سنجاق پیام غیرفعال است.'], 403);
         }
 
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
+        }
+
         try {
-            $this->messenger->unpinMessage($request->user(), $message);
+            $this->messenger->unpinMessageById($request->user(), (int) $message);
         } catch (ModelNotFoundException $e) {
             return response()->json(['message' => 'Message not found'], 404);
         } catch (\RuntimeException $e) {
@@ -1094,6 +1122,62 @@ class MessengerController extends Controller
         $this->messenger->deleteWallpaper($request->user(), $wallpaper);
 
         return response()->json(['ok' => true]);
+    }
+
+    public function streamWallpaper(
+        Request $request,
+        MessengerWallpaper $wallpaper,
+        MessengerMediaDeliveryService $delivery
+    ): StreamedResponse|JsonResponse {
+        return $this->serveWallpaperAsset($request, $wallpaper, false, $delivery);
+    }
+
+    public function streamWallpaperThumb(
+        Request $request,
+        MessengerWallpaper $wallpaper,
+        MessengerMediaDeliveryService $delivery
+    ): StreamedResponse|JsonResponse {
+        return $this->serveWallpaperAsset($request, $wallpaper, true, $delivery);
+    }
+
+    private function serveWallpaperAsset(
+        Request $request,
+        MessengerWallpaper $wallpaper,
+        bool $thumb,
+        MessengerMediaDeliveryService $delivery
+    ): StreamedResponse|JsonResponse {
+        $user = $request->user();
+        $authorized = (int) $wallpaper->user_id === (int) $user->id;
+        if (! $authorized) {
+            $authorized = MessengerConversationWallpaper::query()
+                ->where('wallpaper_id', $wallpaper->id)
+                ->whereHas('conversation.users', fn ($q) => $q->where('users.id', $user->id))
+                ->exists();
+        }
+        if (! $authorized) {
+            return response()->json(['message' => 'Forbidden'], 403);
+        }
+
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
+        $path = $wallpaper->path;
+        if ($thumb && is_string($wallpaper->thumb_url) && $wallpaper->thumb_url !== '') {
+            $thumbCandidate = str_starts_with($wallpaper->thumb_url, 'http')
+                ? $delivery->pathFromPublicUrl($wallpaper->thumb_url, $diskName)
+                : $wallpaper->thumb_url;
+            if (is_string($thumbCandidate) && $thumbCandidate !== '') {
+                $path = $thumbCandidate;
+            }
+        }
+        if ((! is_string($path) || $path === '') && is_string($wallpaper->url) && $wallpaper->url !== '') {
+            $path = str_starts_with($wallpaper->url, 'http')
+                ? $delivery->pathFromPublicUrl($wallpaper->url, $diskName)
+                : $wallpaper->url;
+        }
+        if (! is_string($path) || $path === '') {
+            return response()->json(['message' => 'Wallpaper missing'], 404);
+        }
+
+        return $delivery->streamAssetPath($request, $diskName, $path, $thumb ? 'image/jpeg' : $wallpaper->mime);
     }
 
     public function getConversationWallpaper(Request $request, Conversation $conversation): JsonResponse

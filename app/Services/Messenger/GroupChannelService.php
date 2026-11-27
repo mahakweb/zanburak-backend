@@ -415,9 +415,19 @@ class GroupChannelService
         $permission = $kind === 'cover' ? 'manage_cover' : 'manage_avatar';
         $this->permissions->assertCan($user, $conversation, $permission);
 
-        $folder = $kind === 'cover' ? 'images/messenger/covers' : 'images/messenger/avatars';
-        $path = Storage::disk('static')->putFile($folder.'/'.date('Y/m/d'), $file);
-        $url = rtrim(config('filesystems.disks.static.url', ''), '/').'/'.ltrim($path, '/');
+        $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
+        $privateRoot = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
+        $sub = $kind === 'cover' ? 'covers' : 'avatars';
+        $folder = $privateRoot.'/'.$sub.'/'.date('Y/m/d');
+        $path = Storage::disk($diskName)->putFile($folder, $file);
+        if (! $path) {
+            throw new \RuntimeException('Failed to store community image');
+        }
+        $this->messenger->ensurePrivateDenyMarker($diskName, $privateRoot);
+
+        $prefix = $privateRoot.'/'.$sub.'/';
+        $asset = str_starts_with($path, $prefix) ? substr($path, strlen($prefix)) : ltrim($path, '/');
+        $url = url('/api/messenger/conversations/'.$conversation->id.'/image/'.$kind.'/'.ltrim($asset, '/'));
 
         return $this->updateInfo($user, $conversation, [$kind === 'cover' ? 'cover' : 'avatar' => $url]);
     }
@@ -833,7 +843,7 @@ class GroupChannelService
         }
 
         $isMember = $conversation->hasParticipant($user);
-        $canPreview = $isMember || $conversation->is_public;
+        $canPreview = $isMember || ($conversation->is_public && ! $conversation->join_approval_required);
 
         if (! $isMember && ! $conversation->is_public && ! $inviteCode) {
             throw new \RuntimeException('This group is private');
@@ -846,6 +856,9 @@ class GroupChannelService
         $conversation->refresh();
         $conversation->setResponseAttribute('is_preview', ! $isMember);
         $conversation->setResponseAttribute('my_role', $isMember ? $conversation->memberRole($user) : null);
+        if (! $isMember) {
+            $this->attachPreviewContext($user, $conversation);
+        }
 
         return [
             'conversation' => $conversation,
@@ -853,6 +866,65 @@ class GroupChannelService
             'invite_code' => $inviteCode,
             'can_preview' => $canPreview,
         ];
+    }
+
+    /**
+     * Attach non-member preview metadata: pending join-request state for locked
+     * communities, and mutual contacts who are members of open groups.
+     */
+    public function attachPreviewContext(User $user, Conversation $conversation): void
+    {
+        if ($conversation->join_approval_required) {
+            $pending = ConversationJoinRequest::where('conversation_id', $conversation->id)
+                ->where('user_id', $user->id)
+                ->pending()
+                ->exists();
+            $conversation->setResponseAttribute('join_request_pending', $pending);
+
+            return;
+        }
+
+        if ($conversation->isGroup()) {
+            $baseQuery = Contact::query()
+                ->where('contacts.user_id', $user->id)
+                ->where('contacts.is_blocked', false)
+                ->join('conversation_users as cu', function ($join) use ($conversation) {
+                    $join->on('cu.user_id', '=', 'contacts.contact_user_id')
+                        ->where('cu.conversation_id', '=', $conversation->id)
+                        ->where('cu.is_banned', '=', false)
+                        ->where('cu.is_active', '=', true);
+                });
+
+            $totalCount = (clone $baseQuery)->count();
+            $contacts = $totalCount > 0
+                ? $baseQuery
+                    ->with('contactUser:id,first_name,last_name,username,profile_pic')
+                    ->select('contacts.*')
+                    ->limit(15)
+                    ->get()
+                    ->map(function (Contact $ct) {
+                        $u = $ct->contactUser;
+                        if (! $u) {
+                            return null;
+                        }
+
+                        return [
+                            'id' => $u->id,
+                            'name' => $ct->name ?: trim(($u->first_name ?? '').' '.($u->last_name ?? '')),
+                            'first_name' => $u->first_name,
+                            'last_name' => $u->last_name,
+                            'username' => $u->username,
+                            'profile_pic' => $u->profile_pic,
+                        ];
+                    })
+                    ->filter()
+                    ->values()
+                    ->all()
+                : [];
+
+            $conversation->setResponseAttribute('preview_contacts', $contacts);
+            $conversation->setResponseAttribute('preview_contacts_count', $totalCount);
+        }
     }
 
     public function requestJoin(User $user, Conversation $conversation, ?string $message = null): Conversation
@@ -888,7 +960,9 @@ class GroupChannelService
 
         // Return conversation without membership for pending state
         $conversation->load(['owner:id,first_name,last_name,username,profile_pic']);
-        $conversation->join_request_pending = true;
+        $this->refreshMemberCount($conversation);
+        $conversation->setResponseAttribute('is_preview', true);
+        $conversation->setResponseAttribute('join_request_pending', true);
 
         return $conversation;
     }
@@ -1242,10 +1316,8 @@ class GroupChannelService
                 $w->where('is_encrypted', false)->orWhereNull('is_encrypted');
             });
 
-        if (! empty($filters['q'])) {
-            $term = trim($filters['q']);
-            $q->where('body', 'like', "%{$term}%");
-        }
+        $term = ! empty($filters['q']) ? trim((string) $filters['q']) : '';
+        $linksOnly = ! empty($filters['links']);
 
         if (! empty($filters['user_id'])) {
             $q->where('user_id', (int) $filters['user_id']);
@@ -1268,19 +1340,28 @@ class GroupChannelService
             });
         }
 
-        if (! empty($filters['links'])) {
-            $q->where(function ($w) {
-                $w->where('body', 'like', '%http://%')
-                    ->orWhere('body', 'like', '%https://%')
-                    ->orWhere('body', 'like', '%www.%');
-            });
+        $q->with([
+            'user:id,first_name,last_name,username,profile_pic',
+        ]);
+
+        if ($term !== '' || $linksOnly) {
+            $cipher = app(MessengerCloudCipher::class);
+            if ($cipher->isEnabled()) {
+                return $cipher->paginateMatchingMessages($q, $term, $linksOnly, 40);
+            }
+            if ($term !== '') {
+                $q->where('body', 'like', "%{$term}%");
+            }
+            if ($linksOnly) {
+                $q->where(function ($w) {
+                    $w->where('body', 'like', '%http://%')
+                        ->orWhere('body', 'like', '%https://%')
+                        ->orWhere('body', 'like', '%www.%');
+                });
+            }
         }
 
-        return $q->with([
-            'user:id,first_name,last_name,username,profile_pic',
-        ])
-            ->orderByDesc('id')
-            ->paginate(40);
+        return $q->orderByDesc('id')->paginate(40);
     }
 
     // -------------------------------------------------------------------------

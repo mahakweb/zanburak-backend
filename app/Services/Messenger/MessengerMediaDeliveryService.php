@@ -68,7 +68,7 @@ class MessengerMediaDeliveryService
             default => 'url',
         };
 
-        $diskName = $meta['disk'] ?? config('messenger.media.disk', 'static');
+        $diskName = $meta['disk'] ?? config('messenger.media.disk', 'dl');
         $path = $meta[$pathKey] ?? null;
 
         if ($variant === self::VARIANT_HLS) {
@@ -277,6 +277,63 @@ class MessengerMediaDeliveryService
     }
 
     /**
+     * Stream an arbitrary allowed asset path (stickers, wallpapers, community avatars/covers)
+     * from private messenger storage with HTTP Range + private ETag cache headers.
+     */
+    public function streamAssetPath(
+        Request $request,
+        string $diskName,
+        string $path,
+        ?string $mime = null
+    ): StreamedResponse|JsonResponse {
+        $normalized = ltrim(str_replace('\\', '/', $path), '/');
+        if ($normalized === '' || str_contains($normalized, '..') || ! $this->isAllowedMediaPath($normalized)) {
+            return response()->json(['message' => 'Forbidden path'], 403);
+        }
+
+        $disk = Storage::disk($diskName);
+        try {
+            if (! $disk->exists($normalized)) {
+                return response()->json(['message' => 'File not found'], 404);
+            }
+        } catch (\Throwable $e) {
+            return response()->json(['message' => 'Storage unavailable'], 503);
+        }
+
+        $size = null;
+        try {
+            $size = $disk->size($normalized);
+        } catch (\Throwable $e) {
+            // optional
+        }
+
+        $resolvedMime = $mime ?: 'application/octet-stream';
+        if ($resolvedMime === 'application/octet-stream') {
+            $ext = strtolower(pathinfo($normalized, PATHINFO_EXTENSION));
+            $resolvedMime = match ($ext) {
+                'webp' => 'image/webp',
+                'png' => 'image/png',
+                'jpg', 'jpeg' => 'image/jpeg',
+                'gif' => 'image/gif',
+                'bmp' => 'image/bmp',
+                default => $resolvedMime,
+            };
+        }
+
+        $etag = $size !== null ? sha1($normalized.'|'.$size) : sha1($normalized);
+
+        return $this->stream($request, [
+            'disk' => $diskName,
+            'path' => $normalized,
+            'mime' => $resolvedMime,
+            'encrypted' => false,
+            'media' => null,
+            'size' => $size,
+            'etag' => '"'.$etag.'"',
+        ]);
+    }
+
+    /**
      * Issue a temporary signed URL for CDN / edge fetch without Bearer on every byte.
      */
     public function issueSignedUrl(User $user, Message $message, string $variant = self::VARIANT_FILE, int $ttlMinutes = 20): array|JsonResponse
@@ -326,6 +383,7 @@ class MessengerMediaDeliveryService
             trim((string) config('messenger.media.folder', 'images/messenger/chats'), '/'),
             trim((string) config('messenger.media.private_folder', 'private/messenger'), '/'),
             'images/messenger/stickers',
+            'images/messenger/wallpapers',
         ];
         foreach ($allowedPrefixes as $prefix) {
             if ($prefix !== '' && str_starts_with($path, $prefix.'/')) {

@@ -13,6 +13,7 @@ class MessengerE2eKeyVault extends Model
         'user_id',
         'conversation_id',
         'key_version',
+        'key_tag',
         'sender_device_id',
         'ciphertext',
     ];

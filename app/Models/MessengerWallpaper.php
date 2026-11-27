@@ -28,12 +28,22 @@ class MessengerWallpaper extends Model
         return $this->belongsTo(User::class);
     }
 
+    public function proxyImageUrl(): string
+    {
+        return url('/api/messenger/wallpapers/'.$this->id.'/image');
+    }
+
+    public function proxyThumbUrl(): string
+    {
+        return url('/api/messenger/wallpapers/'.$this->id.'/thumb');
+    }
+
     public function toApiArray(): array
     {
         return [
             'id' => $this->id,
-            'url' => $this->url,
-            'thumb_url' => $this->thumb_url ?: $this->url,
+            'url' => $this->proxyImageUrl(),
+            'thumb_url' => $this->thumb_url ? $this->proxyThumbUrl() : $this->proxyImageUrl(),
             'mime' => $this->mime,
             'size' => $this->size,
             'width' => $this->width,

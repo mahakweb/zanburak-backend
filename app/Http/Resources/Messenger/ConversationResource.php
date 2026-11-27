@@ -48,6 +48,8 @@ class ConversationResource extends JsonResource
             'permissions' => $this->when($isCommunity && isset($this->permissions), $this->permissions),
             'join_request_pending' => $this->when(isset($this->join_request_pending), (bool) $this->join_request_pending),
             'is_preview' => $this->when($isCommunity, (bool) ($this->is_preview ?? false)),
+            'preview_contacts' => $this->when(isset($this->preview_contacts), $this->preview_contacts),
+            'preview_contacts_count' => $this->when(isset($this->preview_contacts_count), (int) $this->preview_contacts_count),
             'last_message_at' => $this->last_message_at?->toIso8601String(),
             'users' => UserBriefResource::collection($this->whenLoaded('users')),
             'owner' => new UserBriefResource($this->whenLoaded('owner')),

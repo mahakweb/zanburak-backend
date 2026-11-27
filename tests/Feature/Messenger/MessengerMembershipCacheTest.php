@@ -150,6 +150,151 @@ class MessengerMembershipCacheTest extends TestCase
         $this->assertDatabaseHas('messages', ['id' => $existing->id, 'body' => 'durable twin']);
     }
 
+    public function test_hot_outbox_message_can_be_deleted_for_me_or_everyone_before_flush(): void
+    {
+        $prefix = 'messenger_phpunit_del_'.uniqid();
+        config([
+            'messenger.e2e.enabled' => false,
+            'messenger.hot_path' => true,
+            'messenger.redis.enabled' => true,
+            'messenger.redis.prefix' => $prefix,
+        ]);
+
+        $outbox = app(MessengerOutbox::class);
+        if (! $outbox->isActive()) {
+            $this->markTestSkipped('Messenger Redis hot path unavailable');
+        }
+
+        [$user, $other, $conversation] = $this->dm();
+        $everyoneId = $outbox->allocateMessageId();
+        $meOnlyId = $outbox->allocateMessageId();
+        $now = now()->format('Y-m-d H:i:s.u');
+
+        $rowEveryone = [
+            'id' => $everyoneId,
+            'conversation_id' => $conversation->id,
+            'user_id' => $user->id,
+            'client_id' => 'hot-del-all',
+            'body' => 'hot delete all',
+            'type' => 'text',
+            'is_encrypted' => false,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+        $rowMe = [
+            'id' => $meOnlyId,
+            'conversation_id' => $conversation->id,
+            'user_id' => $other->id,
+            'client_id' => 'hot-del-me',
+            'body' => 'hot delete me',
+            'type' => 'text',
+            'is_encrypted' => false,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        $outbox->cacheHotMessage($rowEveryone);
+        $outbox->cacheHotMessage($rowMe);
+        $outbox->enqueue([
+            'op' => 'message.create',
+            'message' => $rowEveryone,
+            'conversation_id' => $conversation->id,
+            'restore_deleted' => false,
+            'withheld_user_ids' => [],
+        ]);
+
+        $this->actingAs($user)
+            ->deleteJson("/api/messenger/messages/{$everyoneId}", ['scope' => 'everyone'])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertTrue($outbox->isClearedMessageId($everyoneId));
+        $this->assertNull($outbox->getHotMessage($everyoneId));
+
+        $outbox->flush(10);
+        $this->assertDatabaseMissing('messages', ['id' => $everyoneId]);
+
+        $this->actingAs($user)
+            ->deleteJson("/api/messenger/messages/{$meOnlyId}", ['scope' => 'me'])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->actingAs($user)
+            ->getJson("/api/messenger/conversations/{$conversation->id}/messages")
+            ->assertOk()
+            ->assertJsonCount(0, 'data');
+
+        $this->actingAs($other)
+            ->getJson("/api/messenger/conversations/{$conversation->id}/messages")
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $meOnlyId);
+    }
+
+    public function test_hot_outbox_message_can_be_pinned_and_unpinned_before_flush(): void
+    {
+        $prefix = 'messenger_phpunit_pin_'.uniqid();
+        config([
+            'messenger.e2e.enabled' => false,
+            'messenger.hot_path' => true,
+            'messenger.redis.enabled' => true,
+            'messenger.redis.prefix' => $prefix,
+        ]);
+
+        $outbox = app(MessengerOutbox::class);
+        if (! $outbox->isActive()) {
+            $this->markTestSkipped('Messenger Redis hot path unavailable');
+        }
+
+        [$user, $other, $conversation] = $this->dm();
+        $hotId = $outbox->allocateMessageId();
+        $now = now()->format('Y-m-d H:i:s.u');
+
+        $row = [
+            'id' => $hotId,
+            'conversation_id' => $conversation->id,
+            'user_id' => $user->id,
+            'client_id' => 'hot-pin-1',
+            'body' => 'hot pin target',
+            'type' => 'text',
+            'is_encrypted' => false,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        $outbox->cacheHotMessage($row);
+
+        $this->actingAs($user)
+            ->postJson("/api/messenger/messages/{$hotId}/pin", ['for_everyone' => true])
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertDatabaseHas('message_pins', [
+            'conversation_id' => $conversation->id,
+            'message_id' => $hotId,
+            'user_id' => $user->id,
+        ]);
+        $this->assertDatabaseHas('message_pins', [
+            'conversation_id' => $conversation->id,
+            'message_id' => $hotId,
+            'user_id' => $other->id,
+        ]);
+
+        $this->actingAs($user)
+            ->getJson("/api/messenger/conversations/{$conversation->id}/pins")
+            ->assertOk()
+            ->assertJsonPath('data.0.id', $hotId);
+
+        $this->actingAs($user)
+            ->deleteJson("/api/messenger/messages/{$hotId}/pin")
+            ->assertOk()
+            ->assertJsonPath('ok', true);
+
+        $this->assertDatabaseMissing('message_pins', [
+            'message_id' => $hotId,
+            'user_id' => $user->id,
+        ]);
+    }
+
     /**
      * @return array{User, User, Conversation}
      */
