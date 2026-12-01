@@ -517,6 +517,10 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'messenger.settings.update', 'label' => 'ویرایش تنظیمات پیام‌رسان', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'messenger.users.manage', 'label' => 'مدیریت دسترسی کاربران به پیام‌رسان', 'created_at' => $now, 'updated_at' => $now],
 
+            // Video & Media settings
+            ['name' => 'video.settings.view', 'label' => 'مشاهده تنظیمات ویدیو و رسانه‌ها', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'video.settings.update', 'label' => 'ویرایش تنظیمات ویدیو و رسانه‌ها', 'created_at' => $now, 'updated_at' => $now],
+
             // Video Views / Downloads
             ['name' => 'videoviews.get', 'label' => 'دریافت وضعیت تماشا', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'videoviews.set', 'label' => 'ثبت وضعیت تماشا', 'created_at' => $now, 'updated_at' => $now],
@@ -782,6 +786,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'episodes.get_for_edit',
                 'videos.upload.any',
                 'videos.process.any',
+                'video.settings.view',
+                'video.settings.update',
                 'certificates.view.any',
                 'certificates.create.any',
                 'certificates.update.any',
@@ -847,6 +853,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'episodes.get_for_edit',
                 'videos.upload.any',
                 'videos.process.any',
+                'video.settings.view',
+                'video.settings.update',
                 'certificates.view.any',
                 'certificates.create.any',
                 'certificates.update.any',
@@ -1347,8 +1355,12 @@ class PermissionsAndRolesSeeder extends Seeder
                 'videos.process',
                 'videos.upload.any',
                 'videos.process.any',
+                'video.settings.view',
+                'video.settings.update',
                 'videos.key.view',
                 'videos.download.signed',
+                'video.settings.view',
+                'video.settings.update',
             ],
 
             'notification_manager' => [

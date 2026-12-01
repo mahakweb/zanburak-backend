@@ -413,6 +413,16 @@
 | `system.logs.view` | مشاهده لاگ‌های Laravel | — | — |
 | `system.resources.view` | مشاهده منابع سیستم | — | — |
 
+## tags
+
+| پرمیشن | برچسب | own | any |
+|--------|-------|-----|-----|
+| `tags.create` | ایجاد تگ | — | — |
+| `tags.delete` | حذف تگ | — | — |
+| `tags.merge` | ادغام تگ‌ها | — | — |
+| `tags.update` | ویرایش تگ | — | — |
+| `tags.view` | مشاهده تگ‌ها | — | — |
+
 ## uploads
 
 | پرمیشن | برچسب | own | any |
@@ -435,6 +445,13 @@
 | `users.sessions.view` | مشاهده نشست‌های کاربر | — | — |
 | `users.update` | ویرایش کاربر | — | — |
 | `users.view` | مشاهده کاربران | — | — |
+
+## video
+
+| پرمیشن | برچسب | own | any |
+|--------|-------|-----|-----|
+| `video.settings.update` | ویرایش تنظیمات ویدیو و رسانه‌ها | — | — |
+| `video.settings.view` | مشاهده تنظیمات ویدیو و رسانه‌ها | — | — |
 
 ## videos
 

@@ -41,7 +41,11 @@ class VideoController extends Controller
 
         $disk = strtolower((string) $request->input('storage_disk', config('upload.video_disk', 'dl')));
         if (!in_array($disk, ['dl', 'static', 'media'], true)) {
-            $disk = 'static';
+            $disk = 'dl';
+        }
+        if ($this->contentScope()->viewScope('courses') !== \App\Services\Security\ContentScope::ANY) {
+            $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+            $disk = $videoSettings['default_storage_disk'] ?? 'dl';
         }
         if (!config("filesystems.disks.{$disk}")) {
             return response()->json(['message' => "Storage disk [{$disk}] is not configured."], 422);

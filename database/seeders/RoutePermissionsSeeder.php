@@ -492,6 +492,17 @@ class RoutePermissionsSeeder extends Seeder
         $assign('api.admin.video.upload', $videosUpload);
         $assign('api.admin.video.process', $videosProcess);
         $assign('api.admin.video.status', array_merge($videosUpload, $videosProcess));
+        $assign([
+            'api.admin.video.local-process.init',
+            'api.admin.video.local-process.start',
+            'api.admin.video.local-process.cancel',
+        ], $videosProcess);
+        $assign('api.admin.video.local-process.status', array_merge($videosUpload, $videosProcess));
+        $assign([
+            'api.admin.video-settings.show',
+            'api.admin.video-settings.watermark-image',
+        ], array_merge($videosUpload, $videosProcess, ['video.settings.view', 'video.settings.update']));
+        $assign('api.admin.video-settings.update', ['video.settings.update']);
 
         // Discounts
         $assign('api.admin.discounts.index', ['discounts.view']);

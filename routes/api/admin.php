@@ -323,6 +323,9 @@ Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin
     Route::post('/video/local-process/{video}', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'start'])->name('video.local-process.start');
     Route::get('/video/local-process/{video}/status', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'status'])->name('video.local-process.status');
     Route::post('/video/local-process/{video}/cancel', [\App\Http\Controllers\Api\Admin\Course\LocalProcessingController::class, 'cancel'])->name('video.local-process.cancel');
+    Route::get('/video-settings', [\App\Http\Controllers\Api\Admin\VideoSettingsController::class, 'show'])->name('video-settings.show');
+    Route::post('/video-settings', [\App\Http\Controllers\Api\Admin\VideoSettingsController::class, 'update'])->name('video-settings.update');
+    Route::get('/video-settings/watermark-image', [\App\Http\Controllers\Api\Admin\VideoSettingsController::class, 'watermarkImage'])->name('video-settings.watermark-image');
 
     // Discounts
     Route::get('/discounts', [\App\Http\Controllers\Api\Admin\Discount\DiscountController::class, 'index'])->name('discounts.index');

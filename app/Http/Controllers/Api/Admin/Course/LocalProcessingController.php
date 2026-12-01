@@ -51,15 +51,24 @@ class LocalProcessingController extends Controller
         $this->contentScope()->authorizeAction('videos', 'process', null);
         $this->authorizeCourse($course, 'view');
 
-        $disk = strtolower((string) $request->input('storage_disk', 'static'));
+        $disk = strtolower((string) $request->input('storage_disk', 'dl'));
         if (! in_array($disk, ['static', 'dl', 'media'], true)) {
-            $disk = 'static';
+            $disk = 'dl';
+        }
+        $isFullCourseAdmin = $this->contentScope()->viewScope('courses') === \App\Services\Security\ContentScope::ANY;
+        if (! $isFullCourseAdmin) {
+            $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+            if ($videoSettings['instructor_lock_storage'] ?? true) {
+                $disk = $videoSettings['default_storage_disk'] ?? 'dl';
+            }
         }
 
         $ext = pathinfo($request->input('filename'), PATHINFO_EXTENSION);
         $generated = Str::uuid()->toString();
         $folder = "raw/course/{$course->slug}/episodes/{$episodeId}";
         $filePath = "{$folder}/{$generated}" . ($ext ? ".{$ext}" : '');
+
+        $duration = (int) $request->input('duration', 0);
 
         $raw = Video::updateOrCreate(
             [
@@ -72,11 +81,15 @@ class LocalProcessingController extends Controller
                 'path' => $filePath,
                 'disk' => $disk,
                 'size' => (int) $request->input('size'),
-                'duration' => (int) $request->input('duration', 0),
+                'duration' => $duration,
                 'status' => 'pending',
                 'progress' => 0,
             ]
         );
+
+        if ($duration > 0) {
+            $episode->update(['total_time' => (string) $duration]);
+        }
 
         $input = $this->processInput($request, $raw);
         $filename = (string) $request->input('filename', '');
@@ -260,10 +273,28 @@ class LocalProcessingController extends Controller
             'border_width' => (int) ($watermark['border_width'] ?? $request->input('watermark_border_width', 2)),
         ];
 
+        $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+        $isFullCourseAdmin = $this->contentScope()->viewScope('courses') === \App\Services\Security\ContentScope::ANY;
+
         $watermarkImagePath = null;
-        if ($request->hasFile('watermark_image')) {
-            $watermarkImagePath = $request->file('watermark_image')->store('local-tasks/watermarks', 'local');
+        $lockWatermark = ! $isFullCourseAdmin && ($videoSettings['instructor_lock_watermark'] ?? true);
+        if (! $lockWatermark) {
+            if ($request->hasFile('watermark_image')) {
+                $watermarkImagePath = $request->file('watermark_image')->store('local-tasks/watermarks', 'local');
+            } elseif (($watermark['enabled'] ?? false) && ($watermark['type'] ?? 'text') === 'image') {
+                $watermarkImagePath = $videoSettings['default_watermark_image_path'] ?? null;
+            }
+        } else {
+            $watermark = $videoSettings['default_watermark'] ?? $watermark;
+            $watermarkImagePath = (($watermark['type'] ?? 'text') === 'image')
+                ? ($videoSettings['default_watermark_image_path'] ?? null)
+                : null;
         }
+
+        $lockStorage = ! $isFullCourseAdmin && ($videoSettings['instructor_lock_storage'] ?? true);
+        $storageDisk = ! $lockStorage
+            ? $request->input('storage_disk', ($video && $video->disk) ? $video->disk : ($videoSettings['default_storage_disk'] ?? 'dl'))
+            : ($videoSettings['default_storage_disk'] ?? 'dl');
 
         $normalizeQualities = function ($input) {
             if (is_string($input)) {
@@ -309,7 +340,7 @@ class LocalProcessingController extends Controller
             'qualities' => $stream,
             'stream_qualities' => $stream,
             'download_qualities' => $download,
-            'storage_disk' => $request->input('storage_disk', ($video && $video->disk) ? $video->disk : config('upload.video_disk', 'dl')),
+            'storage_disk' => $storageDisk,
             'watermark' => $watermark,
             'watermark_image_path' => $watermarkImagePath,
             'thumbnails_enabled' => $request->boolean('thumbnails_enabled'),

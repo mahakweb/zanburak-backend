@@ -1056,9 +1056,12 @@ class CourseController extends Controller
      */
     public function uploadPoster(Request $request)
     {
+        $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+        $maxPosterKb = max(1024, (int) ($videoSettings['max_poster_size_mb'] ?? 10) * 1024);
+
         $validator = Validator::make($request->all(), [
             'course_id' => ['required', 'exists:courses,id'],
-            'file' => ['required', 'file', 'mimes:jpeg,jpg,png,webp', 'max:10240'],
+            'file' => ['required', 'file', 'mimes:jpeg,jpg,png,webp', 'max:' . $maxPosterKb],
         ]);
         if (!$validator->passes()) {
             return response()->json(['message' => 'Validation error!', 'errors' => $validator->errors()->toArray()], 422);
@@ -1068,7 +1071,10 @@ class CourseController extends Controller
         $this->authorizeCourse($course, 'update');
 
         $file = $request->file('file');
-        $disk = 'static';
+        $disk = (string) ($videoSettings['default_poster_storage_disk'] ?? 'static');
+        if (!config("filesystems.disks.{$disk}")) {
+            $disk = 'public';
+        }
         $folder = 'poster/course/' . date('Y/m/d');
         $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
         if ($ext === 'jpeg') {
@@ -1114,9 +1120,12 @@ class CourseController extends Controller
 
     public function uploadAttachedFile(Request $request)
     {
+        $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+        $maxAttachKb = max(1024, (int) ($videoSettings['max_attachment_size_mb'] ?? 200) * 1024);
+
         $validator = Validator::make($request->all(), [
             'course_id' => ['required', 'exists:courses,id'],
-            'file' => ['nullable', 'file'],
+            'file' => ['nullable', 'file', 'max:' . $maxAttachKb],
             'filename' => ['nullable', 'string'],
             'mime' => ['nullable', 'string'],
             'size' => ['nullable', 'integer', 'min:1'],
@@ -1134,7 +1143,7 @@ class CourseController extends Controller
             return response()->json(['message' => 'Error! course not found'], 404);
         }
 
-        $disk = 'static';
+        $disk = (string) ($videoSettings['default_attachment_storage_disk'] ?? 'static');
         if (!config("filesystems.disks.{$disk}")) {
             $disk = 'public';
         }

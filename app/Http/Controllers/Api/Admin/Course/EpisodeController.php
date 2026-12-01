@@ -372,9 +372,12 @@ class EpisodeController extends Controller
     {
         $this->authorizeCourse($course, 'view');
 
+        $videoSettings = app(\App\Services\Video\VideoSettingsService::class)->get();
+        $maxAttachKb = max(1024, (int) ($videoSettings['max_attachment_size_mb'] ?? 200) * 1024);
+
         $validator = Validator::make($request->all(), [
             'episode_id' => ['required', 'exists:episodes,id'],
-            'file' => ['nullable', 'file'],
+            'file' => ['nullable', 'file', 'max:' . $maxAttachKb],
             'filename' => ['nullable', 'string'],
             'mime' => ['nullable', 'string'],
             'size' => ['nullable', 'integer', 'min:1'],
@@ -394,7 +397,7 @@ class EpisodeController extends Controller
             return response()->json(['message' => 'Validation error!', 'errors' => ['episode_id' => ['the selected episode not belong to this course.']]], 422);
         }
 
-        $disk = 'static';
+        $disk = (string) ($videoSettings['default_attachment_storage_disk'] ?? 'static');
         if (!config("filesystems.disks.{$disk}")) {
             $disk = 'public';
         }

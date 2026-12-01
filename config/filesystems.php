@@ -75,7 +75,8 @@ return [
             'url' => env('DL_URL', 'https://dl.zanburak.ir'),
             'root' => env('DL_FTP_ROOT', '/public_html'),
             'passive' => true,
-            'timeout' => (int) env('DL_FTP_TIMEOUT', 600),
+            // Stay safely under PHP's default 60s max_execution_time on stalled FTP sockets.
+            'timeout' => (int) env('DL_FTP_TIMEOUT', 30),
         ],
 
         'secrets' => [

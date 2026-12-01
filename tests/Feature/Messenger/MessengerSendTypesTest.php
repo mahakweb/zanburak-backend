@@ -8,7 +8,9 @@ use App\Models\Message;
 use App\Models\User;
 use App\Services\Messenger\MessengerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class MessengerSendTypesTest extends TestCase
@@ -111,5 +113,71 @@ class MessengerSendTypesTest extends TestCase
                 && $event->eventType === 'message.new'
                 && ($event->payload['message']['body'] ?? null) === 'channel post';
         });
+    }
+
+    public function test_private_and_group_media_upload_succeeds_and_retries_idempotently(): void
+    {
+        Storage::fake('dl');
+        config([
+            'messenger.media.disk' => 'dl',
+            'messenger.e2e.cloud_encryption' => true,
+        ]);
+
+        $alice = User::factory()->create();
+        $bob = User::factory()->create();
+        $service = app(MessengerService::class);
+
+        $private = $service->findOrCreateConversation($alice, $bob->id);
+        $group = Conversation::create([
+            'type' => Conversation::TYPE_GROUP,
+            'title' => 'Media Group',
+            'owner_id' => $alice->id,
+        ]);
+        $group->users()->attach([
+            $alice->id => ['role' => 'owner'],
+            $bob->id => ['role' => 'member'],
+        ]);
+
+        $photo1 = UploadedFile::fake()->image('pic1.jpg', 120, 90);
+        $resPrivate = $this->actingAs($alice)
+            ->post("/api/messenger/conversations/{$private->id}/media", [
+                'file' => $photo1,
+                'type' => 'photo',
+                'caption' => 'private caption',
+                'client_id' => 'media-priv-1',
+            ])
+            ->assertCreated();
+
+        $privId = data_get($resPrivate->json(), 'id');
+        $this->assertNotNull($privId);
+        $this->assertSame('media-priv-1', data_get($resPrivate->json(), 'client_id'));
+        $this->assertSame('private caption', data_get($resPrivate->json(), 'body'));
+
+        // Retrying the same client_id returns the settled row without re-uploading a second media blob.
+        $photo1Retry = UploadedFile::fake()->image('pic1.jpg', 120, 90);
+        $resPrivateRetry = $this->actingAs($alice)
+            ->post("/api/messenger/conversations/{$private->id}/media", [
+                'file' => $photo1Retry,
+                'type' => 'photo',
+                'caption' => 'private caption',
+                'client_id' => 'media-priv-1',
+            ])
+            ->assertSuccessful();
+        $this->assertSame($privId, data_get($resPrivateRetry->json(), 'id'));
+        $this->assertSame(1, Message::query()->where('client_id', 'media-priv-1')->count());
+
+        $photo2 = UploadedFile::fake()->image('pic2.png', 160, 120);
+        $resGroup = $this->actingAs($alice)
+            ->post("/api/messenger/conversations/{$group->id}/media", [
+                'file' => $photo2,
+                'type' => 'photo',
+                'caption' => 'group caption',
+                'client_id' => 'media-grp-1',
+            ])
+            ->assertCreated();
+
+        $this->assertNotNull(data_get($resGroup->json(), 'id'));
+        $this->assertSame('media-grp-1', data_get($resGroup->json(), 'client_id'));
+        $this->assertSame('group caption', data_get($resGroup->json(), 'body'));
     }
 }

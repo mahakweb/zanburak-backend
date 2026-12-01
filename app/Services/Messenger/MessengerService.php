@@ -970,6 +970,40 @@ class MessengerService
         }
     }
 
+    protected function findExistingByClientId(User $user, Conversation $conversation, string $clientId): ?Message
+    {
+        if ($this->outbox->isActive()) {
+            $hotId = $this->outbox->findMessageIdByClient($conversation->id, $user->id, $clientId);
+            if ($hotId) {
+                $hot = $this->outbox->getHotMessage($hotId);
+                if ($hot) {
+                    return $this->hydrateMessageRow($user, $hot);
+                }
+            }
+        }
+
+        $existing = Message::where('conversation_id', $conversation->id)
+            ->where('user_id', $user->id)
+            ->where('client_id', $clientId)
+            ->first();
+
+        if (! $existing) {
+            return null;
+        }
+
+        if ($this->outbox->isActive()) {
+            $this->outbox->rememberClientId(
+                $conversation->id,
+                $user->id,
+                (string) $clientId,
+                (int) $existing->id
+            );
+        }
+
+        return $this->visibleMessageOrFail($user, $existing->id)
+            ->load($this->messageRelations($user));
+    }
+
     public function sendMessage(User $user, Conversation $conversation, string $body, ?string $clientId = null, array $options = []): Message
     {
         $this->assertParticipant($user, $conversation);
@@ -1018,33 +1052,9 @@ class MessengerService
 
         // Idempotent send via client_id (Redis → Postgres fallback always)
         if ($clientId) {
-            if ($this->outbox->isActive()) {
-                $hotId = $this->outbox->findMessageIdByClient($conversation->id, $user->id, $clientId);
-                if ($hotId) {
-                    $hot = $this->outbox->getHotMessage($hotId);
-                    if ($hot) {
-                        return $this->hydrateMessageRow($user, $hot);
-                    }
-                }
-            }
-
-            $existing = Message::where('conversation_id', $conversation->id)
-                ->where('user_id', $user->id)
-                ->where('client_id', $clientId)
-                ->first();
-
+            $existing = $this->findExistingByClientId($user, $conversation, $clientId);
             if ($existing) {
-                if ($this->outbox->isActive()) {
-                    $this->outbox->rememberClientId(
-                        $conversation->id,
-                        $user->id,
-                        (string) $clientId,
-                        (int) $existing->id
-                    );
-                }
-
-                return $this->visibleMessageOrFail($user, $existing->id)
-                    ->load($this->messageRelations($user));
+                return $existing;
             }
         }
 
@@ -1177,6 +1187,15 @@ class MessengerService
     ): Message {
         if (! in_array($type, Message::MEDIA_TYPES, true)) {
             throw new \InvalidArgumentException('Invalid media type');
+        }
+
+        // Return already-persisted media message on retry without re-uploading to remote storage.
+        if ($clientId) {
+            $this->assertParticipant($user, $conversation);
+            $existing = $this->findExistingByClientId($user, $conversation, $clientId);
+            if ($existing) {
+                return $existing;
+            }
         }
 
         $meta = $this->storeMediaFile($file, $type, $options);
@@ -1517,14 +1536,16 @@ class MessengerService
     public function ensurePrivateDenyMarker(string $diskName, string $privateRoot): void
     {
         static $done = [];
-        $key = $diskName.':'.$privateRoot;
-        if (isset($done[$key])) {
-            return;
-        }
-        $done[$key] = true;
 
         try {
             $disk = Storage::disk($diskName);
+            // Key by disk object id so Storage::fake() resets in tests never reuse stale markers.
+            $key = $diskName.':'.$privateRoot.':'.spl_object_id($disk);
+            if (isset($done[$key])) {
+                return;
+            }
+            $done[$key] = true;
+
             $htaccess = trim($privateRoot, '/').'/.htaccess';
             if (! $disk->exists($htaccess)) {
                 $disk->put($htaccess, "Require all denied\nDeny from all\n");
@@ -3403,6 +3424,9 @@ class MessengerService
         $beforePrivacy = $this->privacy->settingsPayload($user, $settings);
         $beforeOnline = (bool) $settings->show_online;
         $beforeLastSeen = (bool) $settings->show_last_seen;
+        $beforePhone = (bool) $settings->show_phone;
+        $beforeEmail = (bool) $settings->show_email;
+        $beforeProfileChat = (bool) $settings->show_profile_chat;
 
         $payload = array_intersect_key($data, array_flip([
             'enter_to_send', 'quote_with_title', 'forward_tap_to_chat',
@@ -3458,10 +3482,14 @@ class MessengerService
         $afterPrivacy = $this->privacy->settingsPayload($user, $settings);
         $privacyChanged = $beforePrivacy !== $afterPrivacy
             || (bool) $settings->show_online !== $beforeOnline
-            || (bool) $settings->show_last_seen !== $beforeLastSeen;
+            || (bool) $settings->show_last_seen !== $beforeLastSeen
+            || (bool) $settings->show_phone !== $beforePhone
+            || (bool) $settings->show_email !== $beforeEmail
+            || (bool) $settings->show_profile_chat !== $beforeProfileChat;
 
         if ($privacyChanged) {
             $this->broadcastPresence($user, $user->isOnline());
+            $this->broadcastUserProfileUpdated($user);
         }
 
         return $settings;
@@ -3787,11 +3815,14 @@ class MessengerService
             ->get()
             ->keyBy('id');
 
+        $settings = $user->resolvedMessengerSettings();
         $this->privacy->warmForBroadcast($user, $peerIds->all());
 
         foreach ($peerIds as $peerId) {
             $viewer = $viewers->get($peerId);
             $isSelf = (int) $peerId === (int) $user->id;
+            $blocked = ! $isSelf && $viewer
+                && $this->privacy->blockedEitherWay((int) $viewer->id, (int) $user->id);
             $payload = [
                 'user_id' => (int) $user->id,
                 'id' => (int) $user->id,
@@ -3800,6 +3831,9 @@ class MessengerService
                 'last_name' => $user->last_name,
                 'username' => $user->username,
                 'bio' => $isSelf ? $user->bio : ($viewer ? $this->privacy->visibleBio($user, $viewer) : null),
+                'mobile' => $isSelf ? $user->mobile : ($viewer ? $user->phoneVisible($viewer) : null),
+                'email' => $isSelf ? $user->email : (($settings->show_email && ! $blocked) ? $user->email : null),
+                'show_profile_chat' => (bool) $settings->show_profile_chat,
                 'last_seen' => $isSelf
                     ? $user->last_seen?->toIso8601String()
                     : ($viewer ? $this->privacy->visibleLastSeen($user, $viewer) : null),
