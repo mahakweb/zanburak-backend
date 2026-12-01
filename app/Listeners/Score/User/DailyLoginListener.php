@@ -29,14 +29,18 @@ class DailyLoginListener
         }
 
         $streak = $this->calculateStreak($user);
-        $level = $streak === 1 ? 1 : ($streak === 2 ? 2 : 3);
+        $cycleDay = (($streak - 1) % 3) + 1;
         $description = $streak > 1
             ? "ورود روزانه (روز {$streak} متوالی)"
             : "ورود روزانه";
 
-        // امتیاز از levels ماموریت daily-login (سطح ۱/۲/۳)
-        award_mission_exp($user, 'daily-login', $description, $level);
-        upgrade_mission_for_user($user->id, 'daily-login', 1, 1, false);
+        // امتیاز از levels ماموریت daily-login (تکرارشونده در چرخه ۳ روزه بدون تکمیل دائمی)
+        award_mission_exp($user, 'daily-login', $description, $cycleDay);
+
+        \App\Models\UserMission::updateOrCreate(
+            ['user_id' => $user->id, 'mission_id' => 'daily-login'],
+            ['progress' => $cycleDay, 'completed_at' => null]
+        );
 
         Cache::put($cacheKey, true, now()->addDay());
     }

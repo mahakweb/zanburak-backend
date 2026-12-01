@@ -4493,7 +4493,8 @@ class MessengerService
             return '+'.$digits;
         }
 
-        return null;
+        // Local format starting with 0 (e.g. non-Iran local number 07700900077)
+        return $digits;
     }
 
     /** All common DB / input variants for a mobile number (Iran + international). */
@@ -4523,11 +4524,21 @@ class MessengerService
             }
         }
 
-        if (strlen($digits) >= 8 && strlen($digits) <= 15) {
+        if (strlen($digits) >= 7 && strlen($digits) <= 15) {
             $intl = str_starts_with($digits, '00') ? substr($digits, 2) : $digits;
             if ($intl !== '') {
                 foreach (['+'.$intl, $intl, '00'.$intl, '0'.$intl] as $v) {
                     $push($out, $v);
+                }
+                // Also include national variants without 1-3 digit country code (e.g. +447700900077 -> 07700900077)
+                foreach ([1, 2, 3] as $ccLen) {
+                    if (strlen($intl) - $ccLen >= 7) {
+                        $nat = ltrim(substr($intl, $ccLen), '0');
+                        if (strlen($nat) >= 7) {
+                            $push($out, $nat);
+                            $push($out, '0'.$nat);
+                        }
+                    }
                 }
             }
         }

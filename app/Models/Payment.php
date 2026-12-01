@@ -106,7 +106,7 @@ class Payment extends Model
 
     public function canRetry(): bool
     {
-        return !$this->status && !$this->paid_at && $this->expired_at && $this->expired_at->greaterThan(now());
+        return !$this->status && !$this->paid_at && !$this->isExpired();
     }
 
     public function scopeForReportedMethod($query, ?string $method)

@@ -11,6 +11,10 @@ class RatingSubmittedListener
     public function handle(RatingSubmitted $event)
     {
         $rateable = $event->rating->rateable;
+        if ($rateable && isset($rateable->user_id) && (int) $event->user->id === (int) $rateable->user_id) {
+            return;
+        }
+
         $title = $rateable->title ?? $rateable->subject ?? 'محتوا';
 
         award_mission_exp(

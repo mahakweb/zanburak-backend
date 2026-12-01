@@ -8,6 +8,10 @@ class ReplyToCommentListener
 {
     public function handle(ReplyToComment $event)
     {
+        if (!$event->replier || !$event->comment || (int) $event->replier->id === (int) $event->comment->user_id) {
+            return;
+        }
+
         $commentable = $event->comment->commentable;
         $title = $commentable->title ?? $commentable->subject ?? 'محتوا';
 

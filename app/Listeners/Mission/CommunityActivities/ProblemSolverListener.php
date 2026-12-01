@@ -22,10 +22,9 @@ class ProblemSolverListener
         }
 
         $bestAnswersCount = $event->user->answers()
-            ->whereIn('id', function ($query) {
-                $query->select('best_answer')
-                    ->from('questions')
-                    ->whereNotNull('best_answer');
+            ->whereHas('question', function ($query) use ($event) {
+                $query->where('user_id', '!=', $event->user->id)
+                    ->whereColumn('questions.best_answer', 'answers.id');
             })
             ->count();
 

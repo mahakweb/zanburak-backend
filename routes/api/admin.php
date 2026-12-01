@@ -53,6 +53,13 @@ Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin
 
     Route::prefix('bank-accounts')->as('bank-accounts.')->group(function () {
         Route::get('/', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'index'])->name('index');
+        Route::post('/all', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'allAccounts'])->name('all');
+        Route::get('/users', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'searchUsers'])->name('users');
+        Route::post('/manage/store', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'storeForAny'])->name('manage.store');
+        Route::post('/manage/{bankAccount}/update', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'updateAny'])->name('manage.update')->whereNumber('bankAccount');
+        Route::post('/manage/{bankAccount}/toggle-verify', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'toggleVerify'])->name('manage.toggle-verify')->whereNumber('bankAccount');
+        Route::post('/manage/{bankAccount}/default', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'makeDefaultAny'])->name('manage.default')->whereNumber('bankAccount');
+        Route::delete('/manage/{bankAccount}', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'destroyAny'])->name('manage.destroy')->whereNumber('bankAccount');
         Route::post('/inspect', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'inspect'])->name('inspect');
         Route::post('/', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'store'])->name('store');
         Route::post('/{bankAccount}/default', [\App\Http\Controllers\Api\Admin\BankAccountController::class, 'makeDefault'])->name('default');

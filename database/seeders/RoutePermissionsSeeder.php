@@ -245,7 +245,18 @@ class RoutePermissionsSeeder extends Seeder
             'api.admin.bank-accounts.update',
             'api.admin.bank-accounts.destroy',
         ], ['bank_accounts.manage']);
-        $assign('api.admin.bank-accounts.inspect', ['users.update']);
+        $assign('api.admin.bank-accounts.inspect', ['users.update', 'bank_accounts.create_all', 'bank_accounts.update_all']);
+        $assign([
+            'api.admin.bank-accounts.all',
+            'api.admin.bank-accounts.users',
+        ], ['bank_accounts.view_all']);
+        $assign('api.admin.bank-accounts.manage.store', ['bank_accounts.create_all']);
+        $assign([
+            'api.admin.bank-accounts.manage.update',
+            'api.admin.bank-accounts.manage.toggle-verify',
+            'api.admin.bank-accounts.manage.default',
+        ], ['bank_accounts.update_all']);
+        $assign('api.admin.bank-accounts.manage.destroy', ['bank_accounts.delete_all']);
 
         // Certificates
         $assign([

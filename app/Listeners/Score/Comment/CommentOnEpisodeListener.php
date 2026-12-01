@@ -9,6 +9,11 @@ class CommentOnEpisodeListener
     public function handle(CommentOnEpisode $event)
     {
         $commentable = $event->comment->commentable;
+        $ownerId = $commentable->user_id ?? $commentable?->course?->user_id ?? null;
+        if ($ownerId && (int) $event->user->id === (int) $ownerId) {
+            return;
+        }
+
         $title = $commentable->title ?? $commentable->subject ?? 'محتوا';
 
         award_mission_exp(

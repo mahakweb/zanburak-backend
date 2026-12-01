@@ -8,6 +8,10 @@ class UserFollowedListener
 {
     public function handle(UserFollowed $event)
     {
+        if (!$event->user || !$event->followedUser || (int) $event->user->id === (int) $event->followedUser->id) {
+            return;
+        }
+
         $name = trim(($event->followedUser->first_name ?? '') . ' ' . ($event->followedUser->last_name ?? ''));
 
         award_mission_exp(

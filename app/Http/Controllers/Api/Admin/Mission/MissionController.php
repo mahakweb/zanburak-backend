@@ -149,6 +149,7 @@ class MissionController extends Controller
         $validator = Validator::make($request->all(), [
             'icon' => ['required', 'file', 'mimes:jpg,jpeg,png,webp,svg', 'max:3072'],
             'old_icon' => ['nullable', 'string', 'max:500'],
+            'mission_id' => ['nullable', 'string', 'max:100', 'exists:missions,id'],
         ], [
             'icon.required' => 'فایل تصویر الزامی است.',
             'icon.mimes' => 'فرمت تصویر باید JPG، PNG، WEBP یا SVG باشد.',
@@ -164,10 +165,21 @@ class MissionController extends Controller
             $folder = 'images/icon/missions/' . date('Y/m/d');
             $file = $request->file('icon');
             $filePath = $file->store($folder, $disk);
+            if (!$filePath) {
+                throw new \RuntimeException('Storage::store returned false for disk: ' . $disk);
+            }
             app(ImageWebpService::class)->ensureSibling($disk, $filePath, $file->getRealPath());
             $url = Storage::disk($disk)->url($filePath);
 
-            if ($request->filled('old_icon')) {
+            if ($request->filled('mission_id')) {
+                $mission = Mission::find($request->input('mission_id'));
+                if ($mission) {
+                    if ($mission->icon && $mission->icon !== $url) {
+                        $this->deleteIconFile($mission->icon);
+                    }
+                    $mission->update(['icon' => $url]);
+                }
+            } elseif ($request->filled('old_icon')) {
                 app(ImageWebpService::class)->safeDeleteStoredMedia($request->input('old_icon'));
             }
 
@@ -229,7 +241,7 @@ class MissionController extends Controller
 
         $data = $validator->validated();
 
-        $newIcon = $data['icon'] ?? $mission->icon;
+        $newIcon = array_key_exists('icon', $data) ? $data['icon'] : $mission->icon;
         if ($mission->icon && $newIcon !== $mission->icon) {
             $this->deleteIconFile($mission->icon);
         }

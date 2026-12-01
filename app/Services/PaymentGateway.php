@@ -47,6 +47,15 @@ class PaymentGateway
     }
 
     /**
+     * Convert internal Toman amount to Rial when the driver is configured with currency = 'T'.
+     */
+    protected function resolveGatewayRialAmount(int $amount): int
+    {
+        $currency = strtoupper((string) ($this->config['currency'] ?? 'T'));
+        return $currency === 'T' ? $amount * 10 : $amount;
+    }
+
+    /**
      * Zarinpal Purchase
      */
     protected function purchaseZarinpal(int $amount, string $callbackUrl, array $options = []): array
@@ -66,9 +75,11 @@ class PaymentGateway
 
         // For JSON API (v4)
         if (str_contains($apiUrl, '.json')) {
+            $currency = strtoupper((string) ($this->config['currency'] ?? 'T'));
             $data = [
                 'merchant_id' => $merchantId,
                 'amount' => $amount,
+                'currency' => $currency === 'R' ? 'IRR' : 'IRT',
                 'callback_url' => $callbackUrl,
                 'description' => $description,
             ];
@@ -164,10 +175,11 @@ class PaymentGateway
     {
         $merchantId = $this->config['merchantId'] ?? env('ZIBAL_TOKEN');
         $apiUrl = $this->config['apiPurchaseUrl'] ?? 'https://gateway.zibal.ir/v1/request';
-        
+        $apiAmount = $this->resolveGatewayRialAmount($amount);
+
         $data = [
             'merchant' => $merchantId,
-            'amount' => $amount,
+            'amount' => $apiAmount,
             'callbackUrl' => $callbackUrl,
         ];
 
@@ -251,8 +263,7 @@ class PaymentGateway
         }
 
         $ticketType = (int) ($this->config['ticketType'] ?? 11);
-        $currency = $this->config['currency'] ?? 'T';
-        $apiAmount = $currency === 'T' ? $amount * 10 : $amount;
+        $apiAmount = $this->resolveGatewayRialAmount($amount);
 
         $data = [
             'cellNumber' => $mobile,
@@ -366,8 +377,7 @@ class PaymentGateway
         }
 
         if (isset($options['callback_amount'])) {
-            $currency = $this->config['currency'] ?? 'T';
-            $expectedAmount = $currency === 'T' ? $amount * 10 : $amount;
+            $expectedAmount = $this->resolveGatewayRialAmount($amount);
             if ((int) $options['callback_amount'] !== (int) $expectedAmount) {
                 Log::warning('DigiPay callback amount differs from expected amount', [
                     'callback_amount' => $options['callback_amount'],

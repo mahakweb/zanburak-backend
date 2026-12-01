@@ -30,7 +30,7 @@ class SelectBestAnswerListener
             }
         }
 
-        if ($user) {
+        if ($user && $question && (int) $user->id !== (int) $question->user_id) {
             event(new CommunityActivityEvent($user, 'answer', $answer));
         }
     }

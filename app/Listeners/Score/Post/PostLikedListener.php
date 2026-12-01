@@ -16,6 +16,10 @@ class PostLikedListener
             return;
         }
 
+        if ($event->user && $event->liker && (int) $event->user->id === (int) $event->liker->id) {
+            return;
+        }
+
         [$missionId, $description] = $this->resolveMission($event);
 
         if ($missionId) {

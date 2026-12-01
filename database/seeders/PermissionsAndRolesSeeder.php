@@ -102,6 +102,7 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'mail_manager', 'label' => 'مدیر کامل ایمیل‌ها (صندوق و اکانت‌ها)', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'mail_accounts_manager', 'label' => 'مدیر اکانت‌های ایمیل', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'mail_operator', 'label' => 'اپراتور صندوق ایمیل', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'bank_accounts_manager', 'label' => 'مدیر حساب‌های بانکی و شبا', 'created_at' => $now, 'updated_at' => $now],
         ];
 
         DB::table('roles')->upsert($roles, ['name'], ['label', 'updated_at']);
@@ -404,6 +405,10 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'settlements.delete_receipt', 'label' => 'حذف رسید تسویه', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'settlements.view_all_teachers', 'label' => 'مشاهده وضعیت مالی همه مدرسین', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'bank_accounts.manage', 'label' => 'مدیریت حساب، شبا و کارت بانکی خود', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'bank_accounts.view_all', 'label' => 'مشاهده همه حساب‌های بانکی و شبای کاربران', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'bank_accounts.create_all', 'label' => 'ثبت حساب بانکی برای کاربران', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'bank_accounts.update_all', 'label' => 'ویرایش و تایید حساب‌های بانکی کاربران', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'bank_accounts.delete_all', 'label' => 'حذف حساب‌های بانکی کاربران', 'created_at' => $now, 'updated_at' => $now],
 
             // Discounts
             ['name' => 'discounts.view', 'label' => 'مشاهده کدتخفیف‌ها', 'created_at' => $now, 'updated_at' => $now],
@@ -1218,6 +1223,10 @@ class PermissionsAndRolesSeeder extends Seeder
                 'settlements.delete_receipt',
                 'settlements.view_all_teachers',
                 'bank_accounts.manage',
+                'bank_accounts.view_all',
+                'bank_accounts.create_all',
+                'bank_accounts.update_all',
+                'bank_accounts.delete_all',
             ],
 
             'payments_auditor' => [
@@ -1235,6 +1244,7 @@ class PermissionsAndRolesSeeder extends Seeder
                 'settlements.view_receipt.any',
                 'settlements.view_all_teachers',
                 'bank_accounts.manage',
+                'bank_accounts.view_all',
             ],
 
             'payments_operator' => [
@@ -1255,6 +1265,24 @@ class PermissionsAndRolesSeeder extends Seeder
                 'settlements.view_receipt.any',
                 'settlements.view_all_teachers',
                 'bank_accounts.manage',
+                'bank_accounts.view_all',
+                'bank_accounts.create_all',
+                'bank_accounts.update_all',
+                'bank_accounts.delete_all',
+            ],
+
+            'bank_accounts_manager' => [
+                'dashboard.view',
+                'bank_accounts.manage',
+                'bank_accounts.view_all',
+                'bank_accounts.create_all',
+                'bank_accounts.update_all',
+                'bank_accounts.delete_all',
+                'settlements.view',
+                'settlements.view.any',
+                'settlements.update',
+                'settlements.change_status',
+                'settlements.view_all_teachers',
             ],
 
             'category_manager' => [

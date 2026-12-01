@@ -286,6 +286,7 @@ return [
             'zaringateApiVerificationUrl' => 'https://ir.zarinpal.com/pg/services/WebGate/wsdl',
 
             'mode' => 'normal', // can be normal, sandbox, zaringate
+            'currency' => 'T',
             'merchantId' => env('ZARINPAL_TOKEN'),
             'callbackUrl' => 'http://yoursite.com/path/to',
             'description' => 'payment using zarinpal',
@@ -297,6 +298,7 @@ return [
             'apiVerificationUrl' => 'https://gateway.zibal.ir/v1/verify',
 
             'mode' => 'normal', // can be normal, direct
+            'currency' => 'T',
 
             'merchantId' => env('ZIBAL_TOKEN'),
             'callbackUrl' => 'http://yoursite.com/path/to',
