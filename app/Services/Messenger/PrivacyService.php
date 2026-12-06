@@ -212,9 +212,18 @@ class PrivacyService
         $this->memo = [];
     }
 
+    public function hasBlocked(int $ownerId, int $targetId): bool
+    {
+        if ($ownerId <= 0 || $targetId <= 0 || $ownerId === $targetId) {
+            return false;
+        }
+
+        return isset($this->blockedIdsOf($ownerId)[$targetId]);
+    }
+
     /**
-     * Either user has blocked the other. Name and avatar stay visible so the
-     * chat remains identifiable; presence, phone, and bio do not.
+     * Either user has blocked the other. Name stays visible so the
+     * chat remains identifiable; avatar, presence, phone, and bio do not.
      */
     public function blockedEitherWay(int $userA, int $userB): bool
     {

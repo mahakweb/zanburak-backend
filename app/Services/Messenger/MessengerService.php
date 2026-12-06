@@ -110,12 +110,27 @@ class MessengerService
                     ->whereNull('conversation_user.deleted_at');
             })
             ->where(function ($q) {
-                $q->whereNull('conversation_user.last_read_at')
-                    ->orWhereColumn('messages.created_at', '>', 'conversation_user.last_read_at');
+                $q->where(function ($hasId) {
+                    $hasId->whereNotNull('conversation_user.last_read_message_id')
+                        ->whereColumn('messages.id', '>', 'conversation_user.last_read_message_id');
+                })->orWhere(function ($noId) {
+                    $noId->whereNull('conversation_user.last_read_message_id')
+                        ->where(function ($ts) {
+                            $ts->whereNull('conversation_user.last_read_at')
+                                ->orWhereColumn('messages.created_at', '>', 'conversation_user.last_read_at');
+                        });
+                });
             })
             ->selectRaw('messages.conversation_id, COUNT(*) as aggregate')
             ->groupBy('messages.conversation_id')
             ->pluck('aggregate', 'conversation_id');
+
+        $myLastReadMsgByConversation = DB::table('conversation_user')
+            ->where('user_id', $user->id)
+            ->whereIn('conversation_id', $conversationIds)
+            ->whereNull('deleted_at')
+            ->whereNotNull('last_read_message_id')
+            ->pluck('last_read_message_id', 'conversation_id');
 
         $recentLimit = (int) config('messenger.recent_messages_in_list', 50);
 
@@ -219,9 +234,13 @@ class MessengerService
                 }
             }
 
+            $myLastReadMsgId = (int) ($myLastReadMsgByConversation[$conversation->id] ?? 0);
             $unread = (int) ($unreadByConversation[$conversation->id] ?? 0);
             foreach ($hotUnreadByConversation[(int) $conversation->id] ?? [] as $hid) {
                 if (isset($hotIdsAlreadyInDb[$hid])) {
+                    continue;
+                }
+                if ($myLastReadMsgId > 0 && $hid <= $myLastReadMsgId) {
                     continue;
                 }
                 $unread++;
@@ -398,6 +417,7 @@ class MessengerService
             // Restore visibility only for me. The other side manages their own
             // (and my cleared_at stays, so old history doesn't reappear).
             $existing->users()->updateExistingPivot($me->id, ['deleted_at' => null]);
+            $this->outbox->forgetParticipantCache((int) $existing->id);
 
             $existing->load([
                 'users:id,first_name,last_name,username,profile_pic,last_seen',
@@ -497,6 +517,7 @@ class MessengerService
             'deleted_at' => $now,
             'cleared_at' => $now,
         ]);
+        $this->outbox->forgetParticipantCache($conversation->id);
 
         // Sync removal to the user's other devices.
         $this->emitEvent($user->id, $conversation->id, 'conversation.deleted', [
@@ -1732,6 +1753,22 @@ class MessengerService
             'skip_restore_user_ids' => $withheldUserIds,
         ]);
         $this->outbox->cacheHotMessage($row);
+
+        // Revive delete-for-me participants immediately (except withheld/blocked)
+        // so both participantIds fan-out and showConversation auth include them right away.
+        $restoreHot = DB::table('conversation_user')
+            ->where('conversation_id', $conversation->id)
+            ->whereNotNull('deleted_at')
+            ->where(function ($q) {
+                $q->where('is_active', true)->orWhereNull('is_active');
+            });
+        if ($withheldUserIds !== []) {
+            $restoreHot->whereNotIn('user_id', $withheldUserIds);
+        }
+        if ($restoreHot->update(['deleted_at' => null, 'updated_at' => $now]) > 0) {
+            $this->outbox->forgetParticipantCache((int) $conversation->id);
+        }
+
         if ($clientId !== '') {
             $this->outbox->rememberClientId(
                 $conversation->id,
@@ -1801,6 +1838,7 @@ class MessengerService
 
         // Keep Redis seq ahead of any autoincrement path (Redis off mid-flight, etc.).
         $this->outbox->ensureSequenceAtLeast((int) $message->id);
+        $this->outbox->forgetParticipantCache((int) $conversation->id);
 
         // Explicit Redis ids leave the Postgres serial behind — bump it so a
         // later Redis-off durable create cannot collide.
@@ -2567,9 +2605,18 @@ class MessengerService
             }
         }
 
+        $existingPivot = DB::table('conversation_user')
+            ->where('conversation_id', $conversation->id)
+            ->where('user_id', $user->id)
+            ->first(['last_read_message_id']);
+        $nextLastReadMsgId = max(
+            (int) ($existingPivot->last_read_message_id ?? 0),
+            $latestIncomingId
+        );
+
         $conversation->users()->updateExistingPivot($user->id, [
             'last_read_at' => $readAt,
-            'last_read_message_id' => $latestIncomingId > 0 ? $latestIncomingId : null,
+            'last_read_message_id' => $nextLastReadMsgId > 0 ? $nextLastReadMsgId : null,
         ]);
 
         if ($this->outbox->isActive()) {
@@ -3024,11 +3071,23 @@ class MessengerService
             throw new \RuntimeException('Forbidden');
         }
 
+        $hadBlockFlag = array_key_exists('is_blocked', $data);
+        $nextBlocked = $hadBlockFlag ? (bool) $data['is_blocked'] : null;
+        $wasBlocked = (bool) $contact->is_blocked;
+
         $contact->update(array_intersect_key($data, array_flip(['name', 'is_blocked', 'is_favorite'])));
 
-        $this->privacy->invalidateUser($user->id);
+        if ($hadBlockFlag && $nextBlocked !== $wasBlocked) {
+            if ($nextBlocked) {
+                $this->blockUser($user, (int) $contact->contact_user_id);
+            } else {
+                $this->unblockUser($user, (int) $contact->contact_user_id);
+            }
+        } else {
+            $this->privacy->invalidateUser($user->id);
+        }
 
-        return $contact->load([
+        return $contact->fresh()->load([
             'contactUser:id,first_name,last_name,username,profile_pic,last_seen',
             'contactUser.messengerSettings',
         ]);
@@ -3159,8 +3218,16 @@ class MessengerService
                     ->whereNull('conversation_user.deleted_at');
             })
             ->where(function ($q) {
-                $q->whereNull('conversation_user.last_read_at')
-                    ->orWhereColumn('messages.created_at', '>', 'conversation_user.last_read_at');
+                $q->where(function ($hasId) {
+                    $hasId->whereNotNull('conversation_user.last_read_message_id')
+                        ->whereColumn('messages.id', '>', 'conversation_user.last_read_message_id');
+                })->orWhere(function ($noId) {
+                    $noId->whereNull('conversation_user.last_read_message_id')
+                        ->where(function ($ts) {
+                            $ts->whereNull('conversation_user.last_read_at')
+                                ->orWhereColumn('messages.created_at', '>', 'conversation_user.last_read_at');
+                        });
+                });
             })
             ->count();
     }
@@ -4426,6 +4493,7 @@ class MessengerService
     {
         return Contact::where('user_id', $user->id)
             ->where('is_blocked', true)
+            ->where('contact_user_id', '!=', $user->id)
             ->with([
                 'contactUser:id,first_name,last_name,username,profile_pic,last_seen',
                 'contactUser.messengerSettings',
@@ -4454,9 +4522,10 @@ class MessengerService
         $this->broadcastPresence($user, true);
         $freshUser = $user->fresh() ?: $user;
         $freshTarget = $target->fresh() ?: $target;
+        $targetBlockedMe = $this->privacy->hasBlocked($targetUserId, (int) $user->id);
         $this->broadcastPresence($freshTarget, $freshTarget->isOnline());
-        $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $freshTarget, true), false);
-        $this->emitEvent((int) $user->id, null, 'user.updated', $this->buildUserUpdatedPayload($freshTarget, $freshUser, true), false);
+        $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $freshTarget, $targetBlockedMe, true), false);
+        $this->emitEvent((int) $user->id, null, 'user.updated', $this->buildUserUpdatedPayload($freshTarget, $freshUser, true, true), false);
 
         return $contact->load([
             'contactUser:id,first_name,last_name,username,profile_pic,last_seen',
@@ -4464,7 +4533,10 @@ class MessengerService
         ]);
     }
 
-    public function unblockUser(User $user, int $targetUserId): void
+    /**
+     * @return array<string, mixed>|null Privacy-filtered payload for the unblocked target.
+     */
+    public function unblockUser(User $user, int $targetUserId): ?array
     {
         Contact::where('user_id', $user->id)
             ->where('contact_user_id', $targetUserId)
@@ -4473,15 +4545,25 @@ class MessengerService
         $this->privacy->invalidateUser($user->id);
         $this->privacy->invalidateUser($targetUserId);
 
+        // Keep actor's last_seen fresh so user.updated reflects active online state
+        // when both directions are now unblocked (PrivacyService still gates if peer blocks).
+        $user->forceFill(['last_seen' => now()])->saveQuietly();
         $this->broadcastPresence($user, true);
         $freshUser = $user->fresh() ?: $user;
         $target = User::query()->find($targetUserId);
-        if ($target) {
-            $stillBlocked = $this->pairIsBlocked((int) $user->id, $targetUserId);
-            $this->broadcastPresence($target, $target->isOnline());
-            $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $target, $stillBlocked), false);
-            $this->emitEvent((int) $user->id, null, 'user.updated', $this->buildUserUpdatedPayload($target, $freshUser, $stillBlocked), false);
+        if (! $target) {
+            return null;
         }
+
+        $stillBlocked = $this->pairIsBlocked((int) $user->id, $targetUserId);
+        $targetBlockedMe = $this->privacy->hasBlocked($targetUserId, (int) $user->id);
+        $this->broadcastPresence($target, $target->isOnline());
+        $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $target, $targetBlockedMe, $stillBlocked), false);
+
+        $viewerPayload = $this->buildUserUpdatedPayload($target, $freshUser, false, $stillBlocked);
+        $this->emitEvent((int) $user->id, null, 'user.updated', $viewerPayload, false);
+
+        return $viewerPayload;
     }
 
     /**
@@ -4489,10 +4571,11 @@ class MessengerService
      *
      * @return array<string, mixed>
      */
-    protected function buildUserUpdatedPayload(User $subject, User $viewer, bool $blocked): array
+    protected function buildUserUpdatedPayload(User $subject, User $viewer, bool $viewerBlockedSubject, ?bool $blockedBetween = null): array
     {
         $settings = $subject->resolvedMessengerSettings();
         $isSelf = (int) $viewer->id === (int) $subject->id;
+        $blocked = $blockedBetween ?? $viewerBlockedSubject;
 
         return [
             'user_id' => $subject->id,
@@ -4507,7 +4590,8 @@ class MessengerService
             'is_online' => $subject->isOnlineVisible($viewer),
             'mobile' => $isSelf ? $subject->mobile : $subject->phoneVisible($viewer),
             'email' => $isSelf ? $subject->email : (($settings->show_email && ! $blocked) ? $subject->email : null),
-            'is_blocked' => $blocked,
+            'is_blocked' => $viewerBlockedSubject,
+            'is_blocked_between' => $blocked,
         ];
     }
 

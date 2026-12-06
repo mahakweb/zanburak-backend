@@ -219,9 +219,12 @@ class ContactController extends Controller
             return response()->json(['message' => 'بخش مخاطبین غیرفعال است.'], 403);
         }
 
-        $this->messenger->unblockUser($request->user(), $userId);
+        $userPayload = $this->messenger->unblockUser($request->user(), $userId);
 
-        return response()->json(['ok' => true]);
+        return response()->json([
+            'ok' => true,
+            'user' => $userPayload,
+        ]);
     }
 
     /**

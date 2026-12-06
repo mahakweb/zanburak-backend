@@ -271,16 +271,20 @@ class Conversation extends Model
      */
     public function unreadCountFor(User $user): int
     {
-        $lastReadAt = $this->users()
+        $pivot = $this->users()
             ->where('users.id', $user->id)
-            ->value('conversation_user.last_read_at');
+            ->first(['conversation_user.last_read_at', 'conversation_user.last_read_message_id']);
+        $lastReadAt = $pivot?->last_read_at;
+        $lastReadMsgId = (int) ($pivot?->last_read_message_id ?? 0);
 
         $query = $this->messages()
             ->visibleTo($user)
             ->where('user_id', '!=', $user->id)
             ->whereNull('read_at');
 
-        if ($lastReadAt) {
+        if ($lastReadMsgId > 0) {
+            $query->where('id', '>', $lastReadMsgId);
+        } elseif ($lastReadAt) {
             $query->where('created_at', '>', $lastReadAt);
         }
 

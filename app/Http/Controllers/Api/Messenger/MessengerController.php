@@ -1346,8 +1346,9 @@ class MessengerController extends Controller
         $settings = $user->resolvedMessengerSettings();
         $viewer = $request->user();
         $isSelf = $viewer && (int) $viewer->id === (int) $user->id;
-        $blocked = ! $isSelf && $viewer
-            && app(\App\Services\Messenger\PrivacyService::class)->blockedEitherWay((int) $viewer->id, (int) $user->id);
+        $privacy = app(\App\Services\Messenger\PrivacyService::class);
+        $iBlocked = ! $isSelf && $viewer && $privacy->hasBlocked((int) $viewer->id, (int) $user->id);
+        $blockedBetween = ! $isSelf && $viewer && $privacy->blockedEitherWay((int) $viewer->id, (int) $user->id);
 
         return response()->json([
             'id' => $user->id,
@@ -1355,13 +1356,14 @@ class MessengerController extends Controller
             'last_name' => $user->last_name,
             'username' => $user->username,
             'profile_pic' => $user->profilePhotoVisible($viewer),
-            'cover_pic' => $isSelf ? $user->cover_pic : ($blocked ? null : $user->cover_pic),
+            'cover_pic' => $isSelf ? $user->cover_pic : ($blockedBetween ? null : $user->cover_pic),
             'bio' => $user->bioVisible($viewer),
             'last_seen' => $user->lastSeenVisible($viewer),
             'is_online' => $user->isOnlineVisible($viewer),
             'mobile' => $isSelf ? $user->mobile : $user->phoneVisible($viewer),
-            'email' => $isSelf ? $user->email : (($settings->show_email && ! $blocked) ? $user->email : null),
-            'is_blocked' => $blocked,
+            'email' => $isSelf ? $user->email : (($settings->show_email && ! $blockedBetween) ? $user->email : null),
+            'is_blocked' => $iBlocked,
+            'is_blocked_between' => $blockedBetween,
         ]);
     }
 

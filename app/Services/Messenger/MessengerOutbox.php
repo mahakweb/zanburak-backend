@@ -782,7 +782,9 @@ class MessengerOutbox
             if ($withheld !== []) {
                 $restore->whereNotIn('user_id', $withheld);
             }
-            $restore->update(['deleted_at' => null, 'updated_at' => now()]);
+            if ($restore->update(['deleted_at' => null, 'updated_at' => now()]) > 0) {
+                $this->forgetParticipantCache($conversationId);
+            }
         }
 
         if ($withheld !== [] && (int) $payload['id'] > 0) {
@@ -848,12 +850,25 @@ class MessengerOutbox
                 ->where('user_id', '!=', $readerId)
                 ->max('id') ?? 0);
 
+        $existingPivot = DB::table('conversation_user')
+            ->where('conversation_id', $conversationId)
+            ->where('user_id', $readerId)
+            ->first(['last_read_message_id', 'last_read_at']);
+        $nextLastReadId = max(
+            (int) ($existingPivot->last_read_message_id ?? 0),
+            $lastReadMessageId
+        );
+        $nextReadAt = $readAt;
+        if (! empty($existingPivot->last_read_at) && (string) $existingPivot->last_read_at > (string) $readAt) {
+            $nextReadAt = $existingPivot->last_read_at;
+        }
+
         DB::table('conversation_user')
             ->where('conversation_id', $conversationId)
             ->where('user_id', $readerId)
             ->update([
-                'last_read_at' => $readAt,
-                'last_read_message_id' => $lastReadMessageId > 0 ? $lastReadMessageId : null,
+                'last_read_at' => $nextReadAt,
+                'last_read_message_id' => $nextLastReadId > 0 ? $nextLastReadId : null,
                 'updated_at' => now(),
             ]);
     }
