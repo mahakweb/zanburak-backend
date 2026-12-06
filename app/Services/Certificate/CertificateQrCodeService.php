@@ -37,7 +37,7 @@ class CertificateQrCodeService
             data: $data,
             errorCorrectionLevel: ErrorCorrectionLevel::High,
             size: $size,
-            margin: 8,
+            margin: 0,
         );
 
         return (new SvgWriter())->write($qr)->getDataUri();
@@ -52,7 +52,7 @@ class CertificateQrCodeService
                 data: $data,
                 errorCorrectionLevel: ErrorCorrectionLevel::High,
                 size: $size,
-                margin: 10,
+                margin: 0,
             ))->getString();
         }
     }

@@ -48,7 +48,13 @@ class CertificateController extends Controller
         $template = null;
         if ($request->filled('template_id')) {
             $user = auth('api')->user();
-            if (! $user || $user->id !== $certificate->user_id) {
+            $canAdminPreview = $user && (
+                $user->isSuperUser()
+                || $user->hasPermissionName('certificates.view.any')
+                || $user->hasPermissionName('certificates.view')
+                || $user->hasPermissionName('certificates.view.own')
+            );
+            if (! $user || ($user->id !== $certificate->user_id && ! $canAdminPreview)) {
                 return response()->json(['message' => 'Forbidden'], 403);
             }
 
@@ -113,20 +119,20 @@ class CertificateController extends Controller
 
         $relativePath = CertificateAssetHelper::relativePath($path) ?? CertificateAssetHelper::validateRelativePath($path);
 
-        if (CertificateAssetHelper::disk()->exists($relativePath)) {
-            return redirect(CertificateAssetHelper::publicUrl($relativePath), 302, [
+        $full = CertificateAssetHelper::absolutePath($relativePath);
+        if (is_file($full)) {
+            $mime = mime_content_type($full) ?: 'application/octet-stream';
+
+            return response()->file($full, [
+                'Content-Type' => $mime,
                 'Cache-Control' => 'public, max-age=86400',
+                'Cross-Origin-Resource-Policy' => 'cross-origin',
                 'Access-Control-Allow-Origin' => '*',
             ]);
         }
 
-        $full = CertificateAssetHelper::absolutePath($relativePath);
-        $mime = mime_content_type($full) ?: 'application/octet-stream';
-
-        return response()->file($full, [
-            'Content-Type' => $mime,
+        return redirect(CertificateAssetHelper::baseUrl().'/'.$relativePath, 302, [
             'Cache-Control' => 'public, max-age=86400',
-            'Cross-Origin-Resource-Policy' => 'cross-origin',
             'Access-Control-Allow-Origin' => '*',
         ]);
     }

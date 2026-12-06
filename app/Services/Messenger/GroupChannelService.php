@@ -369,15 +369,33 @@ class GroupChannelService
         }
 
         $users = User::whereIn('id', $ids)->where('active', true)->get();
-        if ($users->count() !== $ids->count()) {
+        if ($users->isEmpty()) {
             throw new \InvalidArgumentException('One or more users were not found');
         }
 
-        $this->assertInvitesAllowed($actor, $ids);
+        $blockedIds = Contact::query()
+            ->where('is_blocked', true)
+            ->where(function ($q) use ($actor, $ids) {
+                $q->where(function ($w) use ($actor, $ids) {
+                    $w->where('user_id', $actor->id)->whereIn('contact_user_id', $ids);
+                })->orWhere(function ($w) use ($actor, $ids) {
+                    $w->where('contact_user_id', $actor->id)->whereIn('user_id', $ids);
+                });
+            })
+            ->get(['user_id', 'contact_user_id'])
+            ->map(fn ($c) => (int) $c->user_id === (int) $actor->id ? (int) $c->contact_user_id : (int) $c->user_id)
+            ->unique()
+            ->all();
+
+        $eligible = $users->reject(fn ($u) => in_array((int) $u->id, $blockedIds, true))->values();
+        if ($eligible->isEmpty()) {
+            throw new \InvalidArgumentException('One or more users cannot be added');
+        }
 
         $role = $conversation->isChannel() ? 'subscriber' : 'member';
+        $addedTargets = [];
 
-        foreach ($users as $target) {
+        foreach ($eligible as $target) {
             if ($this->isActivelyBanned($conversation, $target)) {
                 continue;
             }
@@ -385,13 +403,25 @@ class GroupChannelService
                 continue;
             }
             $this->attachMember($conversation, $target, $role);
-            $this->postSystemEvent($conversation, $target, 'user_joined', [
-                'target_id' => $target->id,
-                'target_name' => $this->userDisplayName($target),
-            ]);
+            $addedTargets[] = $target;
+        }
+
+        if (! empty($addedTargets)) {
+            if (! $conversation->isChannel()) {
+                $first = $addedTargets[0];
+                $this->postSystemEvent($conversation, $actor, 'user_added', [
+                    'actor_name' => $this->userDisplayName($actor),
+                    'target_id' => $first->id,
+                    'target_name' => $this->userDisplayName($first),
+                    'target_username' => $first->username,
+                    'added_count' => count($addedTargets),
+                ]);
+            }
+
             $this->broadcastToMembers($conversation, 0, 'member.joined', [
                 'conversation_id' => $conversation->id,
-                'user_id' => $target->id,
+                'user_id' => $addedTargets[0]->id,
+                'user_ids' => array_map(fn ($u) => $u->id, $addedTargets),
             ]);
         }
 
@@ -888,9 +918,10 @@ class GroupChannelService
             $baseQuery = Contact::query()
                 ->where('contacts.user_id', $user->id)
                 ->where('contacts.is_blocked', false)
-                ->join('conversation_users as cu', function ($join) use ($conversation) {
+                ->join('conversation_user as cu', function ($join) use ($conversation) {
                     $join->on('cu.user_id', '=', 'contacts.contact_user_id')
                         ->where('cu.conversation_id', '=', $conversation->id)
+                        ->whereNull('cu.deleted_at')
                         ->where('cu.is_banned', '=', false)
                         ->where('cu.is_active', '=', true);
                 });
@@ -898,11 +929,11 @@ class GroupChannelService
             $totalCount = (clone $baseQuery)->count();
             $contacts = $totalCount > 0
                 ? $baseQuery
-                    ->with('contactUser:id,first_name,last_name,username,profile_pic')
+                    ->with('contactUser:id,first_name,last_name,username,profile_pic,last_seen', 'contactUser.messengerSettings')
                     ->select('contacts.*')
                     ->limit(15)
                     ->get()
-                    ->map(function (Contact $ct) {
+                    ->map(function (Contact $ct) use ($user) {
                         $u = $ct->contactUser;
                         if (! $u) {
                             return null;
@@ -915,6 +946,7 @@ class GroupChannelService
                             'last_name' => $u->last_name,
                             'username' => $u->username,
                             'profile_pic' => $u->profile_pic,
+                            'is_online' => $u->isOnlineVisible($user),
                         ];
                     })
                     ->filter()
@@ -924,6 +956,34 @@ class GroupChannelService
 
             $conversation->setResponseAttribute('preview_contacts', $contacts);
             $conversation->setResponseAttribute('preview_contacts_count', $totalCount);
+
+            if ($conversation->is_public) {
+                $members = $conversation->users()
+                    ->wherePivot('is_active', true)
+                    ->wherePivot('is_banned', false)
+                    ->whereNull('conversation_user.deleted_at')
+                    ->with('messengerSettings')
+                    ->orderByDesc('users.last_seen')
+                    ->limit(20)
+                    ->get(['users.id', 'users.first_name', 'users.last_name', 'users.username', 'users.profile_pic', 'users.last_seen']);
+
+                $previewMembers = $members->map(function (User $m) use ($user) {
+                    return [
+                        'id' => $m->id,
+                        'name' => trim(($m->first_name ?? '').' '.($m->last_name ?? '')) ?: $m->username,
+                        'first_name' => $m->first_name,
+                        'last_name' => $m->last_name,
+                        'username' => $m->username,
+                        'profile_pic' => $m->profile_pic,
+                        'role' => $m->pivot?->role ?? 'member',
+                        'is_online' => $m->isOnlineVisible($user),
+                    ];
+                })->values()->all();
+
+                $onlineCount = collect($previewMembers)->where('is_online', true)->count();
+                $conversation->setResponseAttribute('preview_members', $previewMembers);
+                $conversation->setResponseAttribute('preview_online_count', $onlineCount);
+            }
         }
     }
 
@@ -1278,10 +1338,12 @@ class GroupChannelService
 
     public function searchCommunities(User $user, string $query, ?string $type = null, int $limit = 20): Collection
     {
-        $query = trim($query);
+        $query = ltrim(trim($query), '@');
         if (mb_strlen($query) < 2) {
             return new Collection;
         }
+
+        $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
 
         return Conversation::query()
             ->whereIn('type', $type
@@ -1289,15 +1351,15 @@ class GroupChannelService
                 : [Conversation::TYPE_GROUP, Conversation::TYPE_CHANNEL])
             ->where('is_public', true)
             ->where('is_archived', false)
-            ->where(function ($q) use ($query) {
-                $q->where('title', 'like', "%{$query}%")
-                    ->orWhere('username', 'like', "%{$query}%");
+            ->where(function ($q) use ($query, $likeOp) {
+                $q->where('title', $likeOp, "%{$query}%")
+                    ->orWhere('username', $likeOp, "%{$query}%");
             })
             ->orderByDesc('member_count')
             ->limit($limit)
             ->get([
                 'id', 'type', 'title', 'description', 'avatar', 'username',
-                'member_count', 'is_verified', 'is_public',
+                'member_count', 'is_verified', 'is_public', 'join_approval_required',
             ]);
     }
 
@@ -1834,6 +1896,19 @@ class GroupChannelService
             'permissions',
             $this->permissions->matrixFor($conversation)[$conversation->my_role] ?? []
         );
+        if ($conversation->isGroup()) {
+            $onlineCount = $conversation->users
+                ->filter(function (User $m) use ($user) {
+                    $p = $m->pivot;
+                    if ($p && (($p->is_active === false || $p->is_active === 0) || ($p->is_banned === true || $p->is_banned === 1))) {
+                        return false;
+                    }
+
+                    return $m->isOnlineVisible($user);
+                })
+                ->count();
+            $conversation->setResponseAttribute('online_count', $onlineCount);
+        }
 
         return $conversation;
     }
@@ -1921,6 +1996,18 @@ class GroupChannelService
         array $meta = [],
         ?int $onlyForUserId = null
     ): void {
+        if ($conversation->isChannel() && $event === 'user_added') {
+            if (! empty($meta['target_id'])) {
+                $event = 'user_joined';
+                $onlyForUserId = (int) $meta['target_id'];
+            } else {
+                return;
+            }
+        }
+        if ($conversation->isChannel() && in_array($event, ['user_left', 'user_removed'], true)) {
+            return;
+        }
+
         $actorName = trim("{$actor->first_name} {$actor->last_name}") ?: ($actor->username ?: 'User');
         $payload = array_merge([
             'event' => $event,
@@ -1937,10 +2024,10 @@ class GroupChannelService
             }
         }
 
-        // Channel join/leave: only visible to that member (Telegram-style).
+        // Channel join: only visible to that member ("You joined this channel").
         if ($onlyForUserId === null
             && $conversation->isChannel()
-            && in_array($event, ['user_joined', 'user_left'], true)
+            && $event === 'user_joined'
         ) {
             $onlyForUserId = (int) ($meta['target_id'] ?? $actor->id);
         }
@@ -1948,36 +2035,15 @@ class GroupChannelService
         $body = json_encode($payload);
 
         try {
-            $message = $this->messenger->sendSystemMessage($conversation, $actor, $body, $event);
-
+            $withheldIds = [];
             if ($onlyForUserId) {
-                $others = $conversation->users()
+                $withheldIds = $conversation->users()
                     ->where('users.id', '!=', $onlyForUserId)
-                    ->pluck('users.id');
-
-                $rows = [];
-                $now = now();
-                foreach ($others as $uid) {
-                    $rows[] = [
-                        'message_id' => $message->id,
-                        'user_id' => $uid,
-                        'created_at' => $now,
-                        'updated_at' => $now,
-                    ];
-                }
-                if ($rows) {
-                    DB::table('message_deletions')->insertOrIgnore($rows);
-                }
-
-                // Retract the fan-out for others by emitting delete to them.
-                foreach ($others as $uid) {
-                    $this->messenger->emitEvent((int) $uid, $conversation->id, 'message.deleted', [
-                        'message_id' => $message->id,
-                        'conversation_id' => $conversation->id,
-                        'scope' => 'me',
-                    ], false);
-                }
+                    ->pluck('users.id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
             }
+            $this->messenger->sendSystemMessage($conversation, $actor, $body, $event, $withheldIds);
         } catch (\Throwable $e) {
             report($e);
         }

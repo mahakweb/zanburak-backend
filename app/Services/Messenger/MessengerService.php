@@ -361,7 +361,7 @@ class MessengerService
      *
      * @return array{messages: \Illuminate\Support\Collection, has_more: bool}
      */
-    public function recentMessagesFor(User $user, Conversation $conversation, int $limit = 30): array
+    public function recentMessagesFor(User $user, Conversation $conversation, int $limit = 50): array
     {
         $rows = $this->visibleMessagesQuery($user, $conversation)
             ->limit($limit + 1)
@@ -612,10 +612,12 @@ class MessengerService
                 'last_message_at' => null,
             ]);
 
-            // Safety watermark: any late flush of pre-clear rows is ignored.
+            // Safety watermark: any late flush of pre-clear rows is ignored,
+            // while the durable history_cleared system note created at $clearedAt stays visible.
+            $watermark = $clearedAt->copy()->subSecond();
             foreach ($conversation->users()->pluck('users.id') as $uid) {
                 $conversation->users()->updateExistingPivot($uid, [
-                    'cleared_at' => $clearedAt,
+                    'cleared_at' => $watermark,
                 ]);
             }
 
@@ -634,6 +636,17 @@ class MessengerService
             'cleared_by' => $user->id,
             'cleared_by_name' => $clearedByName,
         ]);
+
+        try {
+            $this->sendSystemMessage($conversation, $user, json_encode([
+                'event' => 'history_cleared',
+                'actor_id' => $user->id,
+                'actor_name' => $clearedByName,
+                'actor_username' => $user->username,
+            ]), 'history_cleared');
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     public function muteConversation(User $user, Conversation $conversation, bool $mute = true): void
@@ -693,7 +706,7 @@ class MessengerService
         return $q->orderByDesc('id')->paginate(40);
     }
 
-    public function getMessages(User $user, Conversation $conversation, ?int $beforeId = null): Paginator
+    public function getMessages(User $user, Conversation $conversation, ?int $beforeId = null, ?int $perPage = null): Paginator
     {
         $isMember = $conversation->hasParticipant($user);
         if (! $isMember) {
@@ -701,10 +714,12 @@ class MessengerService
                 throw new \RuntimeException('Forbidden');
             }
             if ($conversation->join_approval_required) {
-                $perPage = app(MessengerSystemConfig::class)->int('messages_per_page')
-                    ?: (int) config('messenger.messages_per_page', 50);
+                $resolvedPerPage = $perPage !== null
+                    ? max(1, min(100, $perPage))
+                    : (app(MessengerSystemConfig::class)->int('messages_per_page')
+                        ?: (int) config('messenger.messages_per_page', 50));
 
-                return new \Illuminate\Pagination\Paginator([], $perPage, 1);
+                return new \Illuminate\Pagination\Paginator([], $resolvedPerPage, 1);
             }
             $query = Message::query()
                 ->where('conversation_id', $conversation->id)
@@ -717,8 +732,11 @@ class MessengerService
                     'user.messengerSettings',
                     'forwardedFromUser:id,first_name,last_name,username,profile_pic,last_seen',
                     'forwardedFromUser.messengerSettings',
+                    'media',
                     'replyTo' => fn ($q) => $q->with([
                         'user:id,first_name,last_name,username,profile_pic,last_seen',
+                        'user.messengerSettings',
+                        'media',
                     ]),
                     'reactions',
                 ])
@@ -748,8 +766,10 @@ class MessengerService
 
         // A cursor-like "before_id" request does not need an expensive total
         // count. Fetch one extra row to derive has_more.
-        $perPage = app(MessengerSystemConfig::class)->int('messages_per_page')
-            ?: (int) config('messenger.messages_per_page', 50);
+        $perPage = $perPage !== null
+            ? max(1, min(100, $perPage))
+            : (app(MessengerSystemConfig::class)->int('messages_per_page')
+                ?: (int) config('messenger.messages_per_page', 50));
         $rows = $query->limit($perPage + 1)->get();
 
         // Merge not-yet-flushed Redis hot messages into the latest page so a
@@ -1613,7 +1633,7 @@ class MessengerService
     /**
      * Internal system event message for groups/channels (not user-authored text).
      */
-    public function sendSystemMessage(Conversation $conversation, User $actor, string $body, string $event): Message
+    public function sendSystemMessage(Conversation $conversation, User $actor, string $body, string $event, array $withheldUserIds = []): Message
     {
         $attributes = [
             'conversation_id' => $conversation->id,
@@ -1627,7 +1647,7 @@ class MessengerService
             'meta' => ['event' => $event],
         ];
 
-        return $this->sendMessageDurable($actor, $conversation, $attributes);
+        return $this->sendMessageDurable($actor, $conversation, $attributes, $withheldUserIds);
     }
 
     /**
@@ -1990,7 +2010,10 @@ class MessengerService
         if ($this->outbox->isActive()) {
             $hot = $this->outbox->getHotMessage($sourceMessageId);
             if (is_array($hot) && (int) ($hot['id'] ?? 0) === $sourceMessageId) {
-                $source = $this->hydrateMessageRow($user, $hot);
+                $hotConv = Conversation::find((int) ($hot['conversation_id'] ?? 0));
+                if ($hotConv && $hotConv->hasParticipant($user)) {
+                    $source = $this->hydrateMessageRow($user, $hot);
+                }
             }
         }
         if (! $source) {
@@ -2014,11 +2037,17 @@ class MessengerService
         $srcEncrypted = ! empty($source->is_encrypted) || ! empty($srcMeta['encrypted']);
         $dstEncrypted = ! empty($options['is_encrypted']);
 
-        // Ciphertext and plaintext blobs are not interchangeable.
+        // Allow cross-mode reference forwards when:
+        // 1) plaintext source -> E2E target (blob stays plaintext, caption/meta E2E)
+        // 2) E2E source -> Saved Messages (user's own cloud chat, key rides in meta)
         if ($srcEncrypted !== $dstEncrypted) {
-            throw new \InvalidArgumentException(
-                'Referenced media forward requires matching encryption mode on source and target'
-            );
+            $allowPlainToE2e = ! $srcEncrypted && $dstEncrypted;
+            $allowE2eToSaved = $srcEncrypted && ! $dstEncrypted && $target->isSaved();
+            if (! $allowPlainToE2e && ! $allowE2eToSaved) {
+                throw new \InvalidArgumentException(
+                    'Referenced media forward requires matching encryption mode on source and target'
+                );
+            }
         }
 
         $mediaMeta = $media
@@ -2039,11 +2068,29 @@ class MessengerService
                 'duration' => $srcMeta['duration'] ?? null,
             ], fn ($v) => $v !== null && $v !== '');
 
-        if ($dstEncrypted) {
+        $clientMeta = is_array($options['meta'] ?? null) ? $options['meta'] : [];
+
+        if ($dstEncrypted && $srcEncrypted) {
             $mediaMeta['encrypted'] = true;
             $mediaMeta['mime'] = 'application/octet-stream';
             $mediaMeta['name'] = null;
             $mediaMeta['ext'] = 'bin';
+        } elseif ($dstEncrypted && ! $srcEncrypted) {
+            $mediaMeta['encrypted'] = false;
+        } elseif ($srcEncrypted && ! $dstEncrypted && $target->isSaved()) {
+            $mediaMeta['encrypted'] = true;
+            if (! empty($clientMeta['media_key'])) {
+                $mediaMeta['media_key'] = (string) $clientMeta['media_key'];
+            }
+            if (! empty($clientMeta['media_iv'])) {
+                $mediaMeta['media_iv'] = (string) $clientMeta['media_iv'];
+            }
+            if (! empty($clientMeta['name'])) {
+                $mediaMeta['name'] = (string) $clientMeta['name'];
+            }
+            if (! empty($clientMeta['mime'])) {
+                $mediaMeta['mime'] = (string) $clientMeta['mime'];
+            }
         }
 
         $mediaMeta = array_merge($mediaMeta, array_filter([
@@ -2064,7 +2111,6 @@ class MessengerService
         ], fn ($v) => $v !== null && $v !== ''));
 
         // Clear attribution fields from the client (fwd_chat) + media paths.
-        $clientMeta = is_array($options['meta'] ?? null) ? $options['meta'] : [];
         $fwdMeta = array_intersect_key($clientMeta, array_flip(['fwd_chat', 'fwd_message_id', 'post_author']));
         if (empty($options['drop_author'])) {
             if (empty($fwdMeta)) {
@@ -2086,6 +2132,7 @@ class MessengerService
                 'meta' => $merged,
                 'is_encrypted' => $dstEncrypted,
                 'encrypted' => $dstEncrypted,
+                'verified_source_visibility' => true,
             ]));
         }
 
@@ -2848,16 +2895,29 @@ class MessengerService
             ]);
         }
 
-        if ($conversation->isCommunity() && $forEveryone) {
+        $emitSystemPin = $conversation->type === Conversation::TYPE_PRIVATE || ($conversation->isCommunity() && $forEveryone);
+        if ($emitSystemPin) {
             try {
-                $this->groups()->audit($conversation, $user, 'message.pinned', null, [
-                    'message_id' => $message->id,
-                ]);
+                if ($conversation->isCommunity()) {
+                    $this->groups()->audit($conversation, $user, 'message.pinned', null, [
+                        'message_id' => $message->id,
+                    ]);
+                }
+                $actorName = trim("{$user->first_name} {$user->last_name}") ?: ($user->username ?: 'User');
+                $withheld = [];
+                if ($conversation->type === Conversation::TYPE_PRIVATE && ! $forEveryone) {
+                    $otherId = $this->otherPrivateUserId($user, $conversation);
+                    if ($otherId) {
+                        $withheld = [$otherId];
+                    }
+                }
                 $this->sendSystemMessage($conversation, $user, json_encode([
                     'event' => 'pinned_message',
                     'actor_id' => $user->id,
+                    'actor_name' => $actorName,
+                    'actor_username' => $user->username,
                     'message_id' => $message->id,
-                ]), 'pinned_message');
+                ]), 'pinned_message', $withheld);
             } catch (\Throwable $e) {
                 report($e);
             }
@@ -3547,6 +3607,7 @@ class MessengerService
                 ->with([
                     'user:id,first_name,last_name,username,profile_pic,last_seen',
                     'user.messengerSettings',
+                    'media',
                 ]),
             'reactions',
         ];
@@ -4391,8 +4452,11 @@ class MessengerService
         $this->privacy->invalidateUser($targetUserId);
 
         $this->broadcastPresence($user, true);
+        $freshUser = $user->fresh() ?: $user;
         $freshTarget = $target->fresh() ?: $target;
         $this->broadcastPresence($freshTarget, $freshTarget->isOnline());
+        $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $freshTarget, true), false);
+        $this->emitEvent((int) $user->id, null, 'user.updated', $this->buildUserUpdatedPayload($freshTarget, $freshUser, true), false);
 
         return $contact->load([
             'contactUser:id,first_name,last_name,username,profile_pic,last_seen',
@@ -4410,10 +4474,41 @@ class MessengerService
         $this->privacy->invalidateUser($targetUserId);
 
         $this->broadcastPresence($user, true);
+        $freshUser = $user->fresh() ?: $user;
         $target = User::query()->find($targetUserId);
         if ($target) {
+            $stillBlocked = $this->pairIsBlocked((int) $user->id, $targetUserId);
             $this->broadcastPresence($target, $target->isOnline());
+            $this->emitEvent($targetUserId, null, 'user.updated', $this->buildUserUpdatedPayload($freshUser, $target, $stillBlocked), false);
+            $this->emitEvent((int) $user->id, null, 'user.updated', $this->buildUserUpdatedPayload($target, $freshUser, $stillBlocked), false);
         }
+    }
+
+    /**
+     * Build a privacy-filtered user.updated payload for a specific viewer.
+     *
+     * @return array<string, mixed>
+     */
+    protected function buildUserUpdatedPayload(User $subject, User $viewer, bool $blocked): array
+    {
+        $settings = $subject->resolvedMessengerSettings();
+        $isSelf = (int) $viewer->id === (int) $subject->id;
+
+        return [
+            'user_id' => $subject->id,
+            'id' => $subject->id,
+            'first_name' => $subject->first_name,
+            'last_name' => $subject->last_name,
+            'username' => $subject->username,
+            'profile_pic' => $subject->profilePhotoVisible($viewer),
+            'cover_pic' => $isSelf ? $subject->cover_pic : ($blocked ? null : $subject->cover_pic),
+            'bio' => $subject->bioVisible($viewer),
+            'last_seen' => $subject->lastSeenVisible($viewer),
+            'is_online' => $subject->isOnlineVisible($viewer),
+            'mobile' => $isSelf ? $subject->mobile : $subject->phoneVisible($viewer),
+            'email' => $isSelf ? $subject->email : (($settings->show_email && ! $blocked) ? $subject->email : null),
+            'is_blocked' => $blocked,
+        ];
     }
 
     // -------------------------------------------------------------------------

@@ -306,7 +306,7 @@ class MessengerOutbox
 
         try {
             $val = $this->redis()->get($this->blockKey($userA, $userB));
-            if ($val === null) {
+            if ($val === null || $val === false || $val === '') {
                 return null;
             }
 

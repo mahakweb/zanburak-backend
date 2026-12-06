@@ -3,6 +3,7 @@
 namespace App\Support\Certificate;
 
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 
 final class CertificateAssetHelper
@@ -34,10 +35,6 @@ final class CertificateAssetHelper
         }
 
         $relativePath = ltrim(str_replace('\\', '/', $path), '/');
-
-        if (self::disk()->exists($relativePath)) {
-            return self::baseUrl().'/'.$relativePath;
-        }
 
         if (Storage::disk(self::LEGACY_DISK)->exists($relativePath)) {
             return url('/api/certificate/asset?path='.rawurlencode($relativePath));
@@ -105,11 +102,21 @@ final class CertificateAssetHelper
             return false;
         }
 
-        if (self::disk()->exists($path)) {
+        if (Storage::disk(self::LEGACY_DISK)->exists($path)) {
             return true;
         }
 
-        return Storage::disk(self::LEGACY_DISK)->exists($path);
+        if (config('filesystems.disks.'.self::DISK.'.driver') === 'ftp' && empty(config('filesystems.disks.'.self::DISK.'.host'))) {
+            return false;
+        }
+
+        return (bool) Cache::remember('cert_asset_exists:'.md5($path), 300, function () use ($path) {
+            try {
+                return self::disk()->exists($path);
+            } catch (\Throwable) {
+                return false;
+            }
+        });
     }
 
     public static function delete(?string $pathOrUrl): void
@@ -119,8 +126,14 @@ final class CertificateAssetHelper
             return;
         }
 
-        if (self::disk()->exists($path)) {
-            self::disk()->delete($path);
+        Cache::forget('cert_asset_exists:'.md5($path));
+
+        try {
+            if (self::disk()->exists($path)) {
+                self::disk()->delete($path);
+            }
+        } catch (\Throwable) {
+            // Ignore remote delete failures when static host is unreachable
         }
 
         if (Storage::disk(self::LEGACY_DISK)->exists($path)) {
@@ -135,18 +148,37 @@ final class CertificateAssetHelper
             abort(403, 'Invalid asset path');
         }
 
-        $path = self::disk()->putFile($directory, $file);
-        if (! $path || ! is_string($path)) {
-            abort(500, 'Failed to upload certificate asset to static storage');
+        $localPath = Storage::disk(self::LEGACY_DISK)->putFile($directory, $file);
+        if (! $localPath || ! is_string($localPath)) {
+            abort(500, 'Failed to store certificate asset locally');
         }
 
-        return $path;
+        try {
+            $contents = Storage::disk(self::LEGACY_DISK)->get($localPath);
+            if ($contents !== null) {
+                self::disk()->put($localPath, $contents);
+            }
+        } catch (\Throwable) {
+            // Keep local copy functional even when remote static FTP is unreachable
+        }
+
+        Cache::put('cert_asset_exists:'.md5($localPath), true, 300);
+
+        return $localPath;
     }
 
     public static function put(string $relativePath, string $contents): string
     {
         $relativePath = self::validateRelativePath($relativePath);
-        self::disk()->put($relativePath, $contents);
+        Storage::disk(self::LEGACY_DISK)->put($relativePath, $contents);
+
+        try {
+            self::disk()->put($relativePath, $contents);
+        } catch (\Throwable) {
+            // Keep local copy functional even when remote static FTP is unreachable
+        }
+
+        Cache::put('cert_asset_exists:'.md5($relativePath), true, 300);
 
         return $relativePath;
     }

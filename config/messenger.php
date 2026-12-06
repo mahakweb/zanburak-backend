@@ -91,7 +91,7 @@ return [
 
     // Recent messages bundled with each conversation row on list/load-more.
     // Keep this small — the list payload dominates cold-start TTFB/JSON parse.
-    'recent_messages_in_list' => (int) env('MESSENGER_RECENT_MESSAGES_IN_LIST', 12),
+    'recent_messages_in_list' => (int) env('MESSENGER_RECENT_MESSAGES_IN_LIST', 50),
 
     /*
     |--------------------------------------------------------------------------

@@ -244,11 +244,15 @@ class MessengerController extends Controller
 
     public function messages(Request $request, Conversation $conversation): JsonResponse
     {
+        $perPage = $request->integer('per_page');
+        $perPage = $perPage > 0 ? max(1, min(100, $perPage)) : null;
+
         try {
             $paginator = $this->messenger->getMessages(
                 $request->user(),
                 $conversation,
-                $request->integer('before_id') ?: null
+                $request->integer('before_id') ?: null,
+                $perPage
             );
         } catch (\RuntimeException $e) {
             return response()->json(['message' => $e->getMessage()], 403);

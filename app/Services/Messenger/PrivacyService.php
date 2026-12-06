@@ -141,6 +141,11 @@ class PrivacyService
 
     public function visibleProfilePhoto(User $owner, ?User $viewer): ?string
     {
+        if ($viewer && (int) $owner->id !== (int) $viewer->id
+            && $this->blockedEitherWay((int) $owner->id, (int) $viewer->id)) {
+            return null;
+        }
+
         if (! $this->canSee($owner, $viewer, 'profile_photo')) {
             return null;
         }

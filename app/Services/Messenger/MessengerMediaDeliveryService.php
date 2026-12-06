@@ -100,7 +100,9 @@ class MessengerMediaDeliveryService
             return response()->json(['message' => 'Storage unavailable'], 503);
         }
 
-        $isEncrypted = ! empty($meta['encrypted']) || ! empty($visible->is_encrypted);
+        $isEncrypted = array_key_exists('encrypted', $meta) && $meta['encrypted'] === false
+            ? false
+            : (! empty($meta['encrypted']) || ! empty($visible->is_encrypted));
         $mime = $isEncrypted
             ? 'application/octet-stream'
             : match ($variant) {
@@ -176,13 +178,13 @@ class MessengerMediaDeliveryService
 
         return response()->stream(function () use ($disk, $path, $byteStart, $byteEnd, $length) {
             $stream = $disk->readStream($path);
-            if ($stream === false) {
+            if (! is_resource($stream)) {
                 return;
             }
-            if (is_resource($stream) && $byteStart > 0) {
+            if ($byteStart > 0) {
                 fseek($stream, $byteStart);
             }
-            if ($length !== null && is_resource($stream)) {
+            if ($length !== null) {
                 $remaining = (int) $length;
                 while ($remaining > 0 && ! feof($stream)) {
                     $chunk = fread($stream, min(65536, $remaining));

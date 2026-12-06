@@ -43,9 +43,11 @@ class CertificateController extends Controller
 
         if ($request->filled('issued')) {
             if ($request->issued === 'yes') {
-                $query->whereNotNull('issued_at');
+                $query->whereNotNull('issued_at')->where('status', '!=', 'revoked');
             } elseif ($request->issued === 'no') {
-                $query->whereNull('issued_at');
+                $query->whereNull('issued_at')->where('status', '!=', 'revoked');
+            } elseif ($request->issued === 'revoked') {
+                $query->where('status', 'revoked');
             }
         }
 
@@ -94,27 +96,27 @@ class CertificateController extends Controller
             });
         }
 
-        // Apply sorting
+        // Apply sorting (with deterministic secondary sort on id so PostgreSQL updates never reorder rows)
         $sort = $request->input('sort', 'newest');
         switch ($sort) {
             case 'oldest':
-                $query->orderBy('created_at', 'asc');
+                $query->orderBy('created_at', 'asc')->orderBy('id', 'asc');
                 break;
             case 'issued_newest':
-                $query->orderBy('issued_at', 'desc');
+                $query->orderBy('issued_at', 'desc')->orderBy('id', 'desc');
                 break;
             case 'issued_oldest':
-                $query->orderBy('issued_at', 'asc');
+                $query->orderBy('issued_at', 'asc')->orderBy('id', 'asc');
                 break;
             case 'user_name':
-                $query->orderBy('user_name', 'asc');
+                $query->orderBy('user_name', 'asc')->orderBy('id', 'desc');
                 break;
             case 'course_title':
-                $query->orderBy('course_title', 'asc');
+                $query->orderBy('course_title', 'asc')->orderBy('id', 'desc');
                 break;
             case 'newest':
             default:
-                $query->orderBy('created_at', 'desc');
+                $query->orderBy('created_at', 'desc')->orderBy('id', 'desc');
                 break;
         }
 
@@ -533,9 +535,11 @@ class CertificateController extends Controller
 
         if ($request->filled('issued')) {
             if ($request->issued === 'yes') {
-                $query->whereNotNull('issued_at');
+                $query->whereNotNull('issued_at')->where('status', '!=', 'revoked');
             } elseif ($request->issued === 'no') {
-                $query->whereNull('issued_at');
+                $query->whereNull('issued_at')->where('status', '!=', 'revoked');
+            } elseif ($request->issued === 'revoked') {
+                $query->where('status', 'revoked');
             }
         }
 
