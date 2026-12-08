@@ -126,6 +126,14 @@ Route::middleware(['auth:sanctum', 'admin.api'])->prefix('admin')->as('api.admin
         Route::post('/settings/reset', [\App\Http\Controllers\Api\Admin\Messenger\MessengerSettingsController::class, 'reset'])->name('settings.reset');
         Route::get('/users', [\App\Http\Controllers\Api\Admin\Messenger\MessengerSettingsController::class, 'users'])->name('users.index');
         Route::put('/users/{userId}/access', [\App\Http\Controllers\Api\Admin\Messenger\MessengerSettingsController::class, 'updateUserAccess'])->name('users.access')->whereNumber('userId');
+
+        // Messenger & Calls Reports
+        Route::prefix('reports')->as('reports.')->group(function () {
+            Route::get('/overview', [\App\Http\Controllers\Api\Admin\Messenger\MessengerReportController::class, 'overview'])->name('overview');
+            Route::get('/calls', [\App\Http\Controllers\Api\Admin\Messenger\MessengerReportController::class, 'calls'])->name('calls');
+            Route::get('/users', [\App\Http\Controllers\Api\Admin\Messenger\MessengerReportController::class, 'users'])->name('users');
+            Route::get('/export', [\App\Http\Controllers\Api\Admin\Messenger\MessengerReportController::class, 'export'])->name('export');
+        });
     });
 
     // Plans

@@ -196,6 +196,14 @@ class RoutePermissionsSeeder extends Seeder
         $assign('api.admin.messenger.users.index', ['messenger.users.manage', 'messenger.settings.view', 'messenger.settings.update']);
         $assign('api.admin.messenger.users.access', ['messenger.users.manage', 'messenger.settings.update']);
 
+        // Messenger & calls reports
+        $assign([
+            'api.admin.messenger.reports.overview',
+            'api.admin.messenger.reports.calls',
+            'api.admin.messenger.reports.users',
+        ], ['messenger.reports.view', 'messenger.reports.export']);
+        $assign('api.admin.messenger.reports.export', ['messenger.reports.export']);
+
         // Payments
         $assign('api.admin.payments.index', $paymentsView);
         $assign('api.admin.payments.chart', $paymentsView);

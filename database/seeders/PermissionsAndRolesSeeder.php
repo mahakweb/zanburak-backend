@@ -517,10 +517,12 @@ class PermissionsAndRolesSeeder extends Seeder
             ['name' => 'chat.conversations.view', 'label' => 'مشاهده گفتگوها', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'chat.contacts.view', 'label' => 'مشاهده مخاطبین', 'created_at' => $now, 'updated_at' => $now],
 
-            // Messenger admin settings
+            // Messenger admin settings & reports
             ['name' => 'messenger.settings.view', 'label' => 'مشاهده تنظیمات پیام‌رسان', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'messenger.settings.update', 'label' => 'ویرایش تنظیمات پیام‌رسان', 'created_at' => $now, 'updated_at' => $now],
             ['name' => 'messenger.users.manage', 'label' => 'مدیریت دسترسی کاربران به پیام‌رسان', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'messenger.reports.view', 'label' => 'مشاهده گزارش‌های پیام‌رسان و تماس‌ها', 'created_at' => $now, 'updated_at' => $now],
+            ['name' => 'messenger.reports.export', 'label' => 'خروجی اکسل گزارش‌های پیام‌رسان و تماس‌ها', 'created_at' => $now, 'updated_at' => $now],
 
             // Video & Media settings
             ['name' => 'video.settings.view', 'label' => 'مشاهده تنظیمات ویدیو و رسانه‌ها', 'created_at' => $now, 'updated_at' => $now],
@@ -616,6 +618,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'messenger.settings.view',
                 'messenger.settings.update',
                 'messenger.users.manage',
+                'messenger.reports.view',
+                'messenger.reports.export',
             ],
 
             'admin_auditor' => [
@@ -630,6 +634,7 @@ class PermissionsAndRolesSeeder extends Seeder
                 'system.resources.view',
                 'system.logs.view',
                 'messenger.settings.view',
+                'messenger.reports.view',
             ],
 
             'security_admin' => [
@@ -658,6 +663,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'messenger.settings.view',
                 'messenger.settings.update',
                 'messenger.users.manage',
+                'messenger.reports.view',
+                'messenger.reports.export',
             ],
 
             'user_admin' => [
@@ -1403,6 +1410,7 @@ class PermissionsAndRolesSeeder extends Seeder
                 'chat.messages.delete',
                 'chat.conversations.view',
                 'messenger.settings.view',
+                'messenger.reports.view',
             ],
 
             'messenger_manager' => [
@@ -1415,6 +1423,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'messenger.settings.view',
                 'messenger.settings.update',
                 'messenger.users.manage',
+                'messenger.reports.view',
+                'messenger.reports.export',
             ],
 
             'chat_viewer' => [
@@ -1466,6 +1476,8 @@ class PermissionsAndRolesSeeder extends Seeder
                 'dashboard.view.any',
                 'analytics.view',
                 'analytics.view.any',
+                'messenger.reports.view',
+                'messenger.reports.export',
             ],
 
             'editor_uploader' => [

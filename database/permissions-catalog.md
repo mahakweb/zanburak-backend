@@ -218,6 +218,8 @@
 
 | پرمیشن | برچسب | own | any |
 |--------|-------|-----|-----|
+| `messenger.reports.export` | خروجی اکسل گزارش‌های پیام‌رسان و تماس‌ها | — | — |
+| `messenger.reports.view` | مشاهده گزارش‌های پیام‌رسان و تماس‌ها | — | — |
 | `messenger.settings.update` | ویرایش تنظیمات پیام‌رسان | — | — |
 | `messenger.settings.view` | مشاهده تنظیمات پیام‌رسان | — | — |
 | `messenger.users.manage` | مدیریت دسترسی کاربران به پیام‌رسان | — | — |
@@ -416,6 +418,16 @@
 | `system.logs.download` | دانلود فایل لاگ | — | — |
 | `system.logs.view` | مشاهده لاگ‌های Laravel | — | — |
 | `system.resources.view` | مشاهده منابع سیستم | — | — |
+
+## tags
+
+| پرمیشن | برچسب | own | any |
+|--------|-------|-----|-----|
+| `tags.create` | ایجاد تگ | — | — |
+| `tags.delete` | حذف تگ | — | — |
+| `tags.merge` | ادغام تگ‌ها | — | — |
+| `tags.update` | ویرایش تگ | — | — |
+| `tags.view` | مشاهده تگ‌ها | — | — |
 
 ## uploads
 

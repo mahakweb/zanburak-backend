@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Cache;
  */
 class PrivacyService
 {
-    public const KEYS = ['last_seen', 'online', 'profile_photo', 'bio', 'phone'];
+    public const KEYS = ['last_seen', 'online', 'profile_photo', 'bio', 'phone', 'calls'];
 
     public const RULES = ['everybody', 'contacts', 'nobody'];
 
@@ -179,6 +179,11 @@ class PrivacyService
         }
 
         return $owner->mobile;
+    }
+
+    public function canCallUser(User $callee, User $caller): bool
+    {
+        return $this->canSee($callee, $caller, 'calls');
     }
 
     /**
@@ -387,7 +392,11 @@ class PrivacyService
             if (isset($payload['privacy_phone'])) {
                 $payload['show_phone'] = $payload['privacy_phone'] !== 'nobody';
             }
-            $settings->update($payload);
+            if (! $settings->exists) {
+                $settings->user_id = $user->id;
+            }
+            $settings->fill($payload);
+            $settings->save();
         }
 
         $this->invalidateUser($user->id);

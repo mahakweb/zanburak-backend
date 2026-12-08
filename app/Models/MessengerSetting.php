@@ -37,6 +37,7 @@ class MessengerSetting extends Model
         'privacy_profile_photo',
         'privacy_bio',
         'privacy_phone',
+        'privacy_calls',
     ];
 
     protected $casts = [
@@ -150,6 +151,7 @@ class MessengerSetting extends Model
             'privacy_profile_photo' => 'everybody',
             'privacy_bio' => 'everybody',
             'privacy_phone' => 'nobody',
+            'privacy_calls' => 'everybody',
         ];
     }
 

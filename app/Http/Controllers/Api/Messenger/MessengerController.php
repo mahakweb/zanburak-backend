@@ -1085,6 +1085,12 @@ class MessengerController extends Controller
             'privacy.phone.always_allow.*' => 'integer|exists:users,id',
             'privacy.phone.never_allow' => 'sometimes|array|max:200',
             'privacy.phone.never_allow.*' => 'integer|exists:users,id',
+            'privacy.calls' => 'sometimes|array',
+            'privacy.calls.rule' => 'sometimes|string|in:everybody,contacts,nobody',
+            'privacy.calls.always_allow' => 'sometimes|array|max:200',
+            'privacy.calls.always_allow.*' => 'integer|exists:users,id',
+            'privacy.calls.never_allow' => 'sometimes|array|max:200',
+            'privacy.calls.never_allow.*' => 'integer|exists:users,id',
         ]);
 
         $settings = $this->messenger->updateSettings($request->user(), $data);

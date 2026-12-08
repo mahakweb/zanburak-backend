@@ -607,6 +607,20 @@ class MessengerService
     {
         $this->assertParticipant($user, $conversation);
 
+        if ($conversation->isCommunity()) {
+            $perms = app(GroupPermissionService::class);
+            $role = $conversation->memberRole($user);
+            $isOwner = $role === 'owner'
+                || ($conversation->owner_id && (int) $conversation->owner_id === (int) $user->id);
+            $isAdminWithPerm = $role === 'admin'
+                && ($perms->can($user, $conversation, 'manage_group_info')
+                    || $perms->can($user, $conversation, 'delete_others_messages'));
+
+            if (! $isOwner && ! $isAdminWithPerm) {
+                throw new \RuntimeException('Forbidden');
+            }
+        }
+
         $conversationId = (int) $conversation->id;
         $clearedAt = now();
 
@@ -1888,6 +1902,7 @@ class MessengerService
         // Fail before inspecting source IDs so target blocking cannot be used
         // as a side channel for message visibility.
         $this->assertNotBlocked($user, $target);
+        $this->groups()->assertCanSend($user, $target);
 
         $uniqueIds = collect($messageIds)->map(fn ($id) => (int) $id)->unique()->values();
         $sources = $this->resolveVisibleMessagesForUser($user, $uniqueIds->all());
@@ -2909,10 +2924,9 @@ class MessengerService
         $conversation = $message->conversation;
         $this->assertParticipant($user, $conversation);
 
-        // Groups/channels: pinning for everyone requires pin permission.
+        // Groups/channels: require community pin permission while respecting $forEveryone.
         if ($conversation->isCommunity()) {
             $this->groups()->assertCanPin($user, $conversation);
-            $forEveryone = true;
         }
 
         $candidateRecipients = $forEveryone

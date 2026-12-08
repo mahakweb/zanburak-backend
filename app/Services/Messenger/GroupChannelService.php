@@ -179,17 +179,14 @@ class GroupChannelService
         $needsCover = array_key_exists('cover', $data);
         $needsUsername = array_key_exists('username', $data);
 
-        if ($needsInfo) {
-            // who_can_edit_info=all → any active member may change title/description.
-            // otherwise require manage_group_info (admins by default).
-            if (($conversation->who_can_edit_info ?? 'admins') !== 'all') {
-                $this->permissions->assertCan($user, $conversation, 'manage_group_info');
-            }
+        $everyoneEditGroupInfo = $conversation->isGroup() && ($conversation->who_can_edit_info ?? 'admins') === 'all';
+        if ($needsInfo && ! $everyoneEditGroupInfo) {
+            $this->permissions->assertCan($user, $conversation, 'manage_group_info');
         }
-        if ($needsAvatar) {
+        if ($needsAvatar && ! $everyoneEditGroupInfo) {
             $this->permissions->assertCan($user, $conversation, 'manage_avatar');
         }
-        if ($needsCover) {
+        if ($needsCover && ! $everyoneEditGroupInfo) {
             $this->permissions->assertCan($user, $conversation, 'manage_cover');
         }
         if ($needsUsername) {
@@ -289,11 +286,15 @@ class GroupChannelService
             $this->permissions->assertCan($user, $conversation, 'manage_slow_mode');
         }
 
+        $hasLockUntil = array_key_exists('messages_locked_until', $data)
+            && $data['messages_locked_until'] !== null
+            && $data['messages_locked_until'] !== '';
+
         if (array_key_exists('messages_locked', $data)) {
             $updates['messages_locked'] = (bool) $data['messages_locked'];
             if ($updates['messages_locked']) {
                 $events[] = ['chat_locked', []];
-            } else {
+            } elseif (! $hasLockUntil) {
                 $updates['messages_locked_until'] = null;
                 $events[] = ['chat_unlocked', []];
             }
@@ -442,8 +443,12 @@ class GroupChannelService
     public function uploadImage(User $user, Conversation $conversation, $file, string $kind): Conversation
     {
         $this->assertCommunity($conversation);
-        $permission = $kind === 'cover' ? 'manage_cover' : 'manage_avatar';
-        $this->permissions->assertCan($user, $conversation, $permission);
+        $this->messengerAssertParticipant($user, $conversation);
+        $everyoneEditGroupInfo = $conversation->isGroup() && ($conversation->who_can_edit_info ?? 'admins') === 'all';
+        if (! $everyoneEditGroupInfo) {
+            $permission = $kind === 'cover' ? 'manage_cover' : 'manage_avatar';
+            $this->permissions->assertCan($user, $conversation, $permission);
+        }
 
         $diskName = (string) (config('messenger.media.disk', 'dl') ?: 'dl');
         $privateRoot = trim((string) config('messenger.media.private_folder', 'private/messenger'), '/');
@@ -1136,36 +1141,51 @@ class GroupChannelService
 
     public function joinByInvite(User $user, string $code): Conversation
     {
-        $invite = ConversationInvite::where('code', $code)->firstOrFail();
-        $conversation = $invite->conversation;
-
-        $this->assertCommunity($conversation);
-
-        if (! $invite->isValid()) {
+        $normalizedCode = Str::lower(trim($code));
+        if ($normalizedCode === '') {
             throw new \InvalidArgumentException('Invite link is invalid or expired');
         }
 
-        if ($this->isActivelyBanned($conversation, $user)) {
-            throw new \RuntimeException('You are banned from this group');
-        }
+        $joined = false;
+        $conversation = DB::transaction(function () use ($normalizedCode, $user, &$joined) {
+            $invite = ConversationInvite::where('code', $normalizedCode)
+                ->lockForUpdate()
+                ->firstOrFail();
 
-        if ($conversation->hasParticipant($user)) {
-            return $this->loadCommunity($conversation, $user);
-        }
+            $conversation = $invite->conversation;
+            $this->assertCommunity($conversation);
 
-        DB::transaction(function () use ($invite, $conversation, $user) {
+            if ($this->isActivelyBanned($conversation, $user)) {
+                throw new \RuntimeException('You are banned from this group');
+            }
+
+            if ($conversation->hasParticipant($user)) {
+                return $conversation;
+            }
+
+            if (! $invite->isValid()) {
+                throw new \InvalidArgumentException('Invite link is invalid or expired');
+            }
+
             $invite->increment('uses_count');
             $this->attachMember(
                 $conversation,
                 $user,
                 $conversation->isChannel() ? 'subscriber' : 'member',
-                $invite->is_temporary
+                (bool) $invite->is_temporary
             );
             $this->postSystemEvent($conversation, $user, 'user_joined', [
                 'target_id' => $user->id,
                 'target_name' => $this->userDisplayName($user),
             ]);
+            $joined = true;
+
+            return $conversation;
         });
+
+        if (! $joined) {
+            return $this->loadCommunity($conversation, $user);
+        }
 
         $this->broadcastToMembers($conversation, $user->id, 'member.joined', [
             'conversation_id' => $conversation->id,
@@ -1275,7 +1295,10 @@ class GroupChannelService
 
     public function listBans(User $user, Conversation $conversation): LengthAwarePaginator
     {
-        $this->permissions->assertCan($user, $conversation, 'ban_members');
+        if (! $this->permissions->can($user, $conversation, 'ban_members')
+            && ! $this->permissions->can($user, $conversation, 'unban_members')) {
+            throw new \RuntimeException('Forbidden');
+        }
 
         return ConversationBan::where('conversation_id', $conversation->id)
             ->active()
@@ -1583,7 +1606,9 @@ class GroupChannelService
     {
         $this->permissions->assertCan($user, $conversation, 'manage_roles');
         $this->permissions->setPermission($conversation, $role, $permission, $allowed);
+        $conversation->touch();
         $this->audit($conversation, $user, 'permission.updated', null, compact('role', 'permission', 'allowed'));
+        $this->broadcastConversationUpdated($conversation);
 
         return $this->permissions->matrixFor($conversation);
     }
@@ -1697,6 +1722,15 @@ class GroupChannelService
     public function assertCanPin(User $user, Conversation $conversation): void
     {
         if (! $conversation->isCommunity()) {
+            return;
+        }
+
+        if (($conversation->who_can_pin ?? 'admins') === 'all' && ! $conversation->isChannel()) {
+            $pivot = $conversation->memberPivot($user);
+            if (! $pivot || $pivot->is_banned || ! $pivot->is_active || $pivot->deleted_at) {
+                throw new \RuntimeException('Forbidden');
+            }
+
             return;
         }
 
@@ -1942,7 +1976,8 @@ class GroupChannelService
             'messages_locked_until' => $conversation->messages_locked_until?->toIso8601String(),
             'lock_schedule' => $conversation->lock_schedule,
             'chat_locked_now' => $conversation->isChatLockedNow(),
-            'my_role' => $conversation->memberRole($user),
+            'my_role' => $myRole = $conversation->memberRole($user),
+            'my_permissions' => $myRole ? ($this->permissions->matrixFor($conversation)[$myRole] ?? []) : [],
             'updated_at' => $conversation->updated_at?->toIso8601String(),
         ];
     }
@@ -2004,7 +2039,7 @@ class GroupChannelService
                 return;
             }
         }
-        if ($conversation->isChannel() && in_array($event, ['user_left', 'user_removed'], true)) {
+        if ($conversation->isChannel() && in_array($event, ['user_left', 'user_removed', 'user_banned', 'user_unbanned'], true)) {
             return;
         }
 

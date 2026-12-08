@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\Messenger\CallController;
 use App\Http\Controllers\Api\Messenger\ContactController;
 use App\Http\Controllers\Api\Messenger\GroupChannelController;
 use App\Http\Controllers\Api\Messenger\MessengerController;
@@ -170,5 +171,19 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         // Utility
         Route::get('/unread-count', [MessengerController::class, 'unreadCount'])->name('unread-count');
         Route::get('/sync', [MessengerController::class, 'sync'])->middleware('throttle:messenger.sync')->name('sync');
+
+        // 1-to-1 Voice & Video Calls (WebRTC + Coturn)
+        Route::get('/calls/ice-servers', [CallController::class, 'iceServers'])->name('calls.ice-servers');
+        Route::post('/calls/initiate', [CallController::class, 'initiate'])->middleware('throttle:messenger.send')->name('calls.initiate');
+        Route::post('/calls/{callUuid}/accept', [CallController::class, 'accept'])->name('calls.accept');
+        Route::post('/calls/{callUuid}/reject', [CallController::class, 'reject'])->name('calls.reject');
+        Route::post('/calls/{callUuid}/end', [CallController::class, 'end'])->name('calls.end');
+        Route::post('/calls/{callUuid}/signal', [CallController::class, 'signal'])->name('calls.signal');
+        Route::post('/calls/{callUuid}/media-state', [CallController::class, 'mediaState'])->name('calls.media-state');
+
+        // Admin Call Access Policy
+        Route::get('/calls/policy', [CallController::class, 'getPolicy'])->name('calls.policy.show');
+        Route::put('/calls/policy', [CallController::class, 'updatePolicy'])->name('calls.policy.update');
+        Route::get('/calls/policy/users', [CallController::class, 'searchPolicyUsers'])->middleware('throttle:messenger.search')->name('calls.policy.users');
     });
 });

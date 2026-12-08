@@ -119,6 +119,24 @@ class MessengerSystemConfig
                 'type' => 'boolean', 'default' => true, 'section' => 'features',
                 'label' => 'آپلود پس‌زمینه سفارشی',
             ],
+            'audio_calls_access_mode' => [
+                'type' => 'string', 'default' => 'none', 'section' => 'features',
+                'label' => 'حالت دسترسی تماس صوتی',
+                'help' => 'none: غیرفعال، all: همه، allowlist: فقط انتخاب‌شده‌ها، blocklist: همه به جز انتخاب‌شده‌ها',
+            ],
+            'audio_calls_user_ids' => [
+                'type' => 'json', 'default' => [], 'section' => 'features',
+                'label' => 'کاربران دسترسی تماس صوتی',
+            ],
+            'video_calls_access_mode' => [
+                'type' => 'string', 'default' => 'none', 'section' => 'features',
+                'label' => 'حالت دسترسی تماس تصویری',
+                'help' => 'none: غیرفعال، all: همه، allowlist: فقط انتخاب‌شده‌ها، blocklist: همه به جز انتخاب‌شده‌ها',
+            ],
+            'video_calls_user_ids' => [
+                'type' => 'json', 'default' => [], 'section' => 'features',
+                'label' => 'کاربران دسترسی تماس تصویری',
+            ],
 
             // —— Uploads ——
             'uploads_enabled' => [
@@ -390,6 +408,14 @@ class MessengerSystemConfig
                 'wallpapers' => (bool) $all['allow_wallpapers'],
                 'custom_wallpapers' => (bool) $all['allow_custom_wallpapers'],
                 'e2e' => (bool) config('messenger.e2e.enabled', false),
+                'calls' => $user ? $this->canUserCall($user) : false,
+            ],
+            'calls' => [
+                'audio_allowed' => $user ? $this->canUserCall($user, 'audio') : false,
+                'video_allowed' => $user ? $this->canUserCall($user, 'video') : false,
+                'audio_mode' => (string) ($all['audio_calls_access_mode'] ?? 'none'),
+                'video_mode' => (string) ($all['video_calls_access_mode'] ?? 'none'),
+                'can_manage' => $user ? (bool) ($user->is_staff || $user->is_superuser) : false,
             ],
             'e2e' => [
                 'enabled' => (bool) config('messenger.e2e.enabled', false),
@@ -604,6 +630,93 @@ class MessengerSystemConfig
         );
         $settings->access_enabled = $enabled;
         $settings->save();
+    }
+
+    /**
+     * @return array{mode: string, user_ids: array<int, int>}
+     */
+    public function callsPolicyFor(string $type): array
+    {
+        $prefix = $type === 'video' ? 'video_calls' : 'audio_calls';
+        $mode = (string) $this->get("{$prefix}_access_mode", 'none');
+        if (! in_array($mode, ['none', 'all', 'allowlist', 'blocklist'], true)) {
+            $mode = 'none';
+        }
+        $rawIds = $this->get("{$prefix}_user_ids", []);
+        if (is_string($rawIds)) {
+            $rawIds = json_decode($rawIds, true) ?: [];
+        }
+        $ids = array_values(array_unique(array_filter(
+            array_map('intval', is_array($rawIds) ? $rawIds : []),
+            fn (int $id) => $id > 0
+        )));
+
+        return [
+            'mode' => $mode,
+            'user_ids' => $ids,
+        ];
+    }
+
+    /**
+     * @return array{audio: array{mode: string, user_ids: array<int, int>}, video: array{mode: string, user_ids: array<int, int>}}
+     */
+    public function callsPolicy(): array
+    {
+        return [
+            'audio' => $this->callsPolicyFor('audio'),
+            'video' => $this->callsPolicyFor('video'),
+        ];
+    }
+
+    /**
+     * @param  array{mode?: string, user_ids?: array<int, int|string>}  $audioPolicy
+     * @param  array{mode?: string, user_ids?: array<int, int|string>}  $videoPolicy
+     * @return array{audio: array{mode: string, user_ids: array<int, int>}, video: array{mode: string, user_ids: array<int, int>}}
+     */
+    public function setCallsPolicy(array $audioPolicy, array $videoPolicy, ?int $updatedBy = null): array
+    {
+        $payload = [];
+        foreach (['audio' => $audioPolicy, 'video' => $videoPolicy] as $kind => $p) {
+            $mode = (string) ($p['mode'] ?? 'none');
+            if (! in_array($mode, ['none', 'all', 'allowlist', 'blocklist'], true)) {
+                throw new \InvalidArgumentException("Invalid {$kind} calls access mode");
+            }
+            $cleanIds = array_values(array_unique(array_filter(
+                array_map('intval', is_array($p['user_ids'] ?? null) ? $p['user_ids'] : []),
+                fn (int $id) => $id > 0
+            )));
+            $prefix = $kind === 'video' ? 'video_calls' : 'audio_calls';
+            $payload["{$prefix}_access_mode"] = $mode;
+            $payload["{$prefix}_user_ids"] = $cleanIds;
+        }
+
+        $this->update($payload, $updatedBy);
+
+        return $this->callsPolicy();
+    }
+
+    public function canUserCall(User $user, ?string $type = null): bool
+    {
+        if (! $this->bool('enabled')) {
+            return false;
+        }
+        $access = $this->assertUserAccess($user, false);
+        if (! ($access['allowed'] ?? false)) {
+            return false;
+        }
+
+        if ($type === null) {
+            return $this->canUserCall($user, 'audio') || $this->canUserCall($user, 'video');
+        }
+
+        $policy = $this->callsPolicyFor($type === 'video' ? 'video' : 'audio');
+
+        return match ($policy['mode']) {
+            'all' => true,
+            'allowlist' => in_array((int) $user->id, $policy['user_ids'], true),
+            'blocklist' => ! in_array((int) $user->id, $policy['user_ids'], true),
+            default => false,
+        };
     }
 
     protected function castIncoming(mixed $value, string $type): mixed

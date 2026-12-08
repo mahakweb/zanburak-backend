@@ -20,6 +20,8 @@ class ConversationInvite extends Model
     ];
 
     protected $casts = [
+        'max_uses' => 'integer',
+        'uses_count' => 'integer',
         'expires_at' => 'datetime',
         'revoked_at' => 'datetime',
         'is_temporary' => 'boolean',
