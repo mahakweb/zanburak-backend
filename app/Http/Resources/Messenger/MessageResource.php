@@ -151,25 +151,28 @@ class MessageResource extends JsonResource
         }
 
         if ($hasMedia && $id) {
+            $mediaVer = ! empty($meta['media_id']) ? (int) $meta['media_id'] : null;
+            $mQuery = $mediaVer ? ('?m='.$mediaVer) : '';
+            $mAnd = $mediaVer ? ('&m='.$mediaVer) : '';
             $base = url('/api/messenger/media/'.$id);
-            $out['url'] = $base;
+            $out['url'] = $base.$mQuery;
             $out['stream'] = [
                 'progressive' => true,
                 'range' => empty($meta['encrypted']),
                 'hls' => ($meta['hls_status'] ?? null) === 'ready',
             ];
             if (! empty($meta['thumb_path']) || ! empty($meta['thumb_url'])) {
-                $out['thumb_url'] = $base.'?v=thumb';
+                $out['thumb_url'] = $base.'?v=thumb'.$mAnd;
             } else {
                 unset($out['thumb_url']);
             }
             if (! empty($meta['cover_path']) || ! empty($meta['cover_url'])) {
-                $out['cover_url'] = $base.'?v=cover';
+                $out['cover_url'] = $base.'?v=cover'.$mAnd;
             } else {
                 unset($out['cover_url']);
             }
             if (($meta['hls_status'] ?? null) === 'ready') {
-                $out['hls_url'] = $base.'?v=hls';
+                $out['hls_url'] = $base.'?v=hls'.$mAnd;
                 $out['hls_status'] = 'ready';
                 if (! empty($meta['variants']['hls']) && is_array($meta['variants']['hls'])) {
                     $out['qualities'] = collect($meta['variants']['hls'])

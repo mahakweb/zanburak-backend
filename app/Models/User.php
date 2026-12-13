@@ -838,11 +838,17 @@ class User extends Authenticatable implements MustVerifyEmail
      */
     public function isOnline(): bool
     {
+        $activeSession = app(\App\Services\Messenger\MessengerOutbox::class)
+            ->hasActivePresenceSession((int) $this->id);
+        if ($activeSession !== null) {
+            return $activeSession;
+        }
+
         if (! $this->last_seen) {
             return false;
         }
 
-        return Carbon::parse($this->last_seen)->gt(Carbon::now()->subMinutes(2));
+        return Carbon::parse($this->last_seen)->gt(Carbon::now()->subSeconds(45));
     }
 
     /**

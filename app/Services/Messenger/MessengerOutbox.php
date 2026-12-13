@@ -392,6 +392,28 @@ class MessengerOutbox
     }
 
     /**
+     * Whether this user has at least one live (unexpired) presence session.
+     * Returns null when Redis is unavailable so callers can fall back to last_seen.
+     */
+    public function hasActivePresenceSession(int $userId): ?bool
+    {
+        if (! $this->bus->isAvailable() || $userId <= 0) {
+            return null;
+        }
+
+        try {
+            $conn = $this->redis();
+            $key = $this->presenceKey($userId);
+            $now = time();
+            $conn->zremrangebyscore($key, '-inf', (string) $now);
+
+            return ((int) $conn->zcard($key)) > 0;
+        } catch (\Throwable $e) {
+            return null;
+        }
+    }
+
+    /**
      * Pending (not-yet-flushed) messages for a conversation, oldest first.
      *
      * @return array<int, array>

@@ -2398,12 +2398,172 @@ class MessengerService
                 $update['sender_device_id'] = $options['sender_device_id'];
             }
         }
+        if (array_key_exists('no_link_preview', $options) && $options['no_link_preview'] !== null) {
+            $meta = is_array($message->meta) ? $message->meta : [];
+            if ((bool) $options['no_link_preview']) {
+                $meta['no_link_preview'] = true;
+            } else {
+                unset($meta['no_link_preview']);
+            }
+            $update['meta'] = ! empty($meta) ? $meta : null;
+        }
 
         $message->update($update);
 
         $message->load($this->messageRelations($user));
 
         // Notify everyone, including the editor's other devices.
+        $this->notifyMessageToAllParticipants($message->conversation, $message, 'message.updated');
+
+        return $message;
+    }
+
+    public function editMessageMediaById(
+        User $user,
+        int $messageId,
+        UploadedFile $file,
+        string $type,
+        string $caption = '',
+        array $options = [],
+        int $editWindowMinutes = 0
+    ): Message {
+        $message = $this->resolveDurableVisibleMessage($user, $messageId);
+        if ($editWindowMinutes > 0 && $message->created_at && $message->created_at->lt(now()->subMinutes($editWindowMinutes))) {
+            throw new \RuntimeException("مهلت ویرایش پیام ({$editWindowMinutes} دقیقه) به پایان رسیده است.");
+        }
+
+        return $this->editMessageMedia($user, $message, $file, $type, $caption, $options);
+    }
+
+    public function editMessageMedia(
+        User $user,
+        Message $message,
+        UploadedFile $file,
+        string $type,
+        string $caption = '',
+        array $options = []
+    ): Message {
+        if (! in_array($type, Message::MEDIA_TYPES, true)) {
+            throw new \InvalidArgumentException('Invalid media type');
+        }
+
+        $message = $this->visibleMessageOrFail($user, $message->id);
+        $conversation = $message->conversation;
+
+        if ($message->isSystem()) {
+            throw new \RuntimeException('System messages cannot be edited');
+        }
+
+        if (! $message->isOwnedBy($user)) {
+            throw new \RuntimeException('You can only edit your own messages');
+        }
+
+        $this->groups()->assertCanEdit($user, $conversation, $message);
+
+        $isEncrypted = ! empty($options['is_encrypted']) || ! empty($message->is_encrypted);
+        if ($isEncrypted && empty($options['is_encrypted'])) {
+            throw new \InvalidArgumentException('Encrypted messages must be edited with ciphertext');
+        }
+
+        $meta = $this->storeMediaFile($file, $type, $options);
+        $media = MessengerMedia::createFromStoredMeta($user->id, $type, $meta);
+        $meta = array_merge($meta, [
+            'media_id' => $media->id,
+            'media_uuid' => $media->uuid,
+        ]);
+
+        $existingMeta = is_array($message->meta) ? $message->meta : [];
+        foreach ([
+            'url', 'path', 'disk', 'cover_url', 'cover_path', 'media_id', 'media_uuid',
+            'mime', 'size', 'name', 'ext', 'width', 'height', 'duration',
+            'hls_url', 'hls_status', 'processing_status', 'silent', 'animation',
+            'sticker', 'sticker_id', 'sticker_pack_id', 'sticker_emoji', 'sticker_kind',
+            'encrypted', 'private', 'canonical_media_id',
+        ] as $staleKey) {
+            unset($existingMeta[$staleKey]);
+        }
+        $mergedMeta = array_merge($existingMeta, $meta);
+        if (array_key_exists('no_link_preview', $options) && $options['no_link_preview'] !== null) {
+            if ((bool) $options['no_link_preview']) {
+                $mergedMeta['no_link_preview'] = true;
+            } else {
+                unset($mergedMeta['no_link_preview']);
+            }
+        }
+
+        $cleanCaption = $isEncrypted ? (string) $caption : trim($caption);
+        $mentions = null;
+        if (! $isEncrypted && $conversation->isCommunity() && $cleanCaption !== '') {
+            $mentions = $this->groups()->parseMentions($cleanCaption);
+        }
+
+        $storedBody = $cleanCaption;
+        if (! $isEncrypted && $storedBody !== '') {
+            $storedBody = app(MessengerCloudCipher::class)->encryptBody($storedBody, (int) $conversation->id);
+        }
+
+        $oldMediaId = $message->media_id ? (int) $message->media_id : null;
+        $oldType = (string) ($message->type ?: 'text');
+        $oldMeta = is_array($message->meta) ? $message->meta : null;
+        $update = [
+            'type' => $type,
+            'media_id' => $media->id,
+            'body' => $storedBody,
+            'meta' => $mergedMeta,
+            'edited_at' => now(),
+            'mentions' => $mentions,
+        ];
+        if ($isEncrypted) {
+            $update['is_encrypted'] = true;
+            if (! empty($options['e2e'])) {
+                $update['e2e'] = $options['e2e'];
+            }
+            if (! empty($options['sender_device_id'])) {
+                $update['sender_device_id'] = $options['sender_device_id'];
+            }
+        }
+
+        $message->update($update);
+        $media->bumpRef(1);
+        if ($oldMediaId && $oldMediaId !== (int) $media->id) {
+            $oldMedia = MessengerMedia::query()->find($oldMediaId);
+            if ($oldMedia) {
+                $oldMedia->dropRef(1);
+                $this->releaseMediaIfUnreferenced($oldMediaId, $oldType);
+            }
+        } elseif ($oldMeta && in_array($oldType, Message::MEDIA_TYPES, true)) {
+            $oldPath = $oldMeta['path'] ?? null;
+            $stillShared = false;
+            if (is_string($oldPath) && $oldPath !== '') {
+                $stillShared = Message::query()
+                    ->where('id', '!=', $message->id)
+                    ->where(function ($q) use ($oldPath) {
+                        $q->where('meta->path', $oldPath)
+                            ->orWhereHas('media', fn ($m) => $m->where('path', $oldPath));
+                    })
+                    ->exists();
+            }
+            if (! $stillShared) {
+                DB::afterCommit(function () use ($oldMeta, $oldType) {
+                    DeleteMessengerMedia::dispatch($oldMeta, $oldType);
+                });
+            }
+        }
+
+        if (config('messenger.media.process_async', true)
+            && empty($meta['encrypted'])
+            && empty($meta['canonical_media_id'])
+            && in_array($type, [Message::TYPE_VIDEO, Message::TYPE_AUDIO, Message::TYPE_VOICE], true)
+        ) {
+            $media->forceFill([
+                'processing_status' => 'pending',
+                'hls_status' => $type === Message::TYPE_VIDEO ? 'pending' : 'none',
+            ])->saveQuietly();
+            \App\Jobs\ProcessMessengerMedia::dispatch($media->id)->afterResponse();
+        }
+
+        $message->unsetRelation('media');
+        $message->load($this->messageRelations($user));
         $this->notifyMessageToAllParticipants($message->conversation, $message, 'message.updated');
 
         return $message;
@@ -4444,7 +4604,7 @@ class MessengerService
 
         $sessionId = $sessionId !== null ? substr(trim($sessionId), 0, 64) : '';
         if ($sessionId !== '') {
-            $this->outbox->touchPresenceSession((int) $user->id, $sessionId, 90);
+            $this->outbox->touchPresenceSession((int) $user->id, $sessionId, 45);
         }
 
         $this->broadcastPresence($user, true);

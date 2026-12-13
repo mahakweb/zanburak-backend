@@ -10,6 +10,7 @@ use App\Models\Conversation;
 use App\Models\Message;
 use App\Models\MessengerConversationWallpaper;
 use App\Models\MessengerWallpaper;
+use App\Services\Messenger\LinkPreviewService;
 use App\Services\Messenger\MessengerMediaDeliveryService;
 use App\Services\Messenger\MessengerService;
 use App\Services\Messenger\MessengerSystemConfig;
@@ -794,6 +795,7 @@ class MessengerController extends Controller
             'is_encrypted' => 'sometimes|boolean',
             'sender_device_id' => 'sometimes|nullable|string|max:64',
             'e2e' => 'sometimes|nullable|array',
+            'no_link_preview' => 'sometimes|boolean',
         ]);
 
         $window = $this->systemConfig->int('edit_window_minutes');
@@ -807,6 +809,7 @@ class MessengerController extends Controller
                     'is_encrypted' => $request->boolean('is_encrypted'),
                     'sender_device_id' => $request->input('sender_device_id'),
                     'e2e' => $request->input('e2e'),
+                    'no_link_preview' => $request->has('no_link_preview') ? $request->boolean('no_link_preview') : null,
                 ],
                 $window
             );
@@ -819,6 +822,137 @@ class MessengerController extends Controller
         }
 
         return response()->json(new MessageResource($message));
+    }
+
+    public function editMessageMedia(Request $request, int|string $message): JsonResponse
+    {
+        if (! $this->systemConfig->bool('allow_edit_messages')) {
+            return response()->json(['message' => 'ویرایش پیام غیرفعال است.'], 403);
+        }
+
+        if (! ctype_digit((string) $message)) {
+            return response()->json(['message' => 'Message not found'], 404);
+        }
+
+        $cfg = config('messenger.media', []);
+        $type = $request->input('type');
+        $maxMap = [
+            'photo' => $this->systemConfig->mediaMaxKb('photo'),
+            'video' => $this->systemConfig->mediaMaxKb('video'),
+            'audio' => $this->systemConfig->mediaMaxKb('audio'),
+            'voice' => $this->systemConfig->mediaMaxKb('voice'),
+            'file' => $this->systemConfig->mediaMaxKb('file'),
+        ];
+        $mimeMap = [
+            'photo' => $cfg['photo_mimes'] ?? ['jpeg', 'jpg', 'png', 'gif', 'webp', 'bmp'],
+            'video' => $cfg['video_mimes'] ?? ['mp4', 'webm', 'mov', 'm4v', '3gp'],
+            'audio' => $cfg['audio_mimes'] ?? ['mp3', 'm4a', 'aac', 'ogg', 'wav', 'flac', 'opus'],
+            'voice' => $cfg['voice_mimes'] ?? ['webm', 'ogg', 'mp4', 'm4a', 'aac', 'opus'],
+            'file' => $cfg['file_mimes'] ?? [],
+        ];
+        $blockedFile = $cfg['file_blocked_mimes'] ?? [
+            'exe', 'bat', 'cmd', 'com', 'scr', 'msi', 'msp', 'pif',
+            'vbs', 'vbe', 'wsf', 'wsh', 'ps1', 'psc1',
+            'dll', 'sys', 'drv', 'cpl', 'reg', 'inf', 'lnk', 'url', 'jar', 'jnlp',
+        ];
+
+        if (! isset($maxMap[$type])) {
+            return response()->json(['message' => 'Invalid media type'], 422);
+        }
+
+        if (! $this->systemConfig->isMediaTypeAllowed((string) $type)) {
+            return response()->json([
+                'message' => $this->systemConfig->bool('uploads_enabled')
+                    ? 'آپلود این نوع فایل مجاز نیست.'
+                    : 'آپلود فایل در پیام‌رسان غیرفعال است.',
+            ], 403);
+        }
+
+        $maxKb = $maxMap[$type];
+        $request->validate([
+            'type' => 'required|string|in:photo,video,voice,audio,file',
+            'file' => "required|file|max:{$maxKb}",
+            'caption' => 'sometimes|nullable|string|max:'.((int) config('messenger.e2e.max_ciphertext_length', 65536)),
+            'duration' => 'sometimes|nullable|numeric|min:0|max:86400',
+            'width' => 'sometimes|nullable|integer|min:1|max:10000',
+            'height' => 'sometimes|nullable|integer|min:1|max:10000',
+            'cover' => 'sometimes|nullable|image|max:2048|mimes:jpeg,jpg,png,webp',
+            'silent' => 'sometimes|boolean',
+            'animation' => 'sometimes|boolean',
+            'is_encrypted' => 'sometimes|boolean',
+            'encrypted' => 'sometimes|boolean',
+            'sender_device_id' => 'required_if:is_encrypted,true|nullable|string|max:64',
+            'e2e' => 'sometimes|nullable',
+            'no_link_preview' => 'sometimes|boolean',
+        ]);
+
+        $file = $request->file('file');
+        $isEncrypted = $request->boolean('is_encrypted') || $request->boolean('encrypted');
+        $e2e = $request->input('e2e');
+        if (is_string($e2e)) {
+            $decoded = json_decode($e2e, true);
+            $e2e = is_array($decoded) ? $decoded : null;
+        }
+
+        try {
+            $this->systemConfig->assertUploadAllowed($request->user(), (string) $type, (int) $file->getSize());
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+
+        $ext = strtolower($file->getClientOriginalExtension() ?: '');
+        $guess = strtolower((string) $file->guessExtension());
+        $resolvedExt = $ext ?: $guess;
+
+        if ($isEncrypted) {
+            // Ciphertext uploads are opaque; skip mime allowlists.
+        } elseif ($type === 'file') {
+            if ($resolvedExt && in_array($resolvedExt, $blockedFile, true)) {
+                return response()->json(['message' => 'This file type is not allowed'], 422);
+            }
+        } else {
+            $allowed = $mimeMap[$type];
+            if ($ext && ! in_array($ext, $allowed, true)) {
+                if (! in_array($guess, $allowed, true) && ! ($type === 'voice' && in_array($guess, ['webm', 'ogg', 'mp4'], true))) {
+                    return response()->json(['message' => 'Unsupported file format'], 422);
+                }
+            }
+        }
+
+        $window = $this->systemConfig->int('edit_window_minutes');
+        $options = [
+            'duration' => $request->input('duration'),
+            'width' => $request->input('width'),
+            'height' => $request->input('height'),
+            'cover' => $request->file('cover'),
+            'silent' => $request->boolean('silent') || $request->boolean('animation'),
+            'animation' => $request->boolean('silent') || $request->boolean('animation'),
+            'is_encrypted' => $isEncrypted,
+            'encrypted' => $isEncrypted,
+            'sender_device_id' => $request->input('sender_device_id'),
+            'e2e' => $e2e,
+            'no_link_preview' => $request->has('no_link_preview') ? $request->boolean('no_link_preview') : null,
+        ];
+
+        try {
+            $updated = $this->messenger->editMessageMediaById(
+                $request->user(),
+                (int) $message,
+                $file,
+                (string) $type,
+                (string) $request->input('caption', ''),
+                $options,
+                $window
+            );
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (ModelNotFoundException $e) {
+            return response()->json(['message' => 'Message not found'], 404);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+
+        return response()->json(new MessageResource($updated));
     }
 
     public function deleteMessage(Request $request, int|string $message): JsonResponse
@@ -944,6 +1078,17 @@ class MessengerController extends Controller
         $this->messenger->setOffline($request->user(), $data['session_id'] ?? null);
 
         return response()->json(['ok' => true]);
+    }
+
+    public function linkPreview(Request $request, LinkPreviewService $linkPreview): JsonResponse
+    {
+        $data = $request->validate([
+            'url' => 'required|string|max:2048',
+        ]);
+
+        return response()->json([
+            'preview' => $linkPreview->fetch((string) $data['url']),
+        ]);
     }
 
     public function typing(Request $request, Conversation $conversation): JsonResponse

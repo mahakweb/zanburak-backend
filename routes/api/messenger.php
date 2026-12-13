@@ -109,6 +109,7 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::post('/conversations/{conversation}/forward', [MessengerController::class, 'forwardMessages'])->middleware('throttle:messenger.send')->name('conversations.messages.forward');
         Route::post('/messages/bulk-delete', [MessengerController::class, 'bulkDelete'])->middleware('throttle:messenger.destructive')->name('messages.bulk-delete');
         Route::put('/messages/{message}', [MessengerController::class, 'editMessage'])->middleware('throttle:messenger.destructive')->name('messages.edit');
+        Route::post('/messages/{message}/media', [MessengerController::class, 'editMessageMedia'])->middleware('throttle:messenger.send')->name('messages.edit-media');
         Route::delete('/messages/{message}', [MessengerController::class, 'deleteMessage'])->middleware('throttle:messenger.destructive')->name('messages.delete');
         // Pinned messages
         Route::get('/conversations/{conversation}/pins', [MessengerController::class, 'pins'])->name('conversations.pins');
@@ -123,6 +124,7 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         // Presence (heartbeat / explicit offline)
         Route::post('/presence/ping', [MessengerController::class, 'presencePing'])->middleware('throttle:messenger.presence')->name('presence.ping');
         Route::post('/presence/offline', [MessengerController::class, 'presenceOffline'])->middleware('throttle:messenger.presence')->name('presence.offline');
+        Route::get('/link-preview', [MessengerController::class, 'linkPreview'])->middleware('throttle:messenger.search')->name('link-preview');
 
         // Contacts
         Route::get('/contacts', [ContactController::class, 'index'])->name('contacts.index');
