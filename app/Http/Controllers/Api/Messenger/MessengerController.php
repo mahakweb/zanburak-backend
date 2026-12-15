@@ -243,6 +243,50 @@ class MessengerController extends Controller
         return response()->json(['ok' => true]);
     }
 
+    public function archiveConversation(Request $request, Conversation $conversation): JsonResponse
+    {
+        $request->validate(['archived' => 'sometimes|boolean']);
+
+        try {
+            $archived = $request->boolean('archived', true);
+            $archivedAt = $this->messenger->archiveConversation(
+                $request->user(),
+                $conversation,
+                $archived
+            );
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'archived' => $archived,
+            'archived_at' => $archivedAt,
+        ]);
+    }
+
+    public function pinConversation(Request $request, Conversation $conversation): JsonResponse
+    {
+        $request->validate(['pinned' => 'sometimes|boolean']);
+
+        try {
+            $pinned = $request->boolean('pinned', true);
+            $pinnedAt = $this->messenger->pinConversation(
+                $request->user(),
+                $conversation,
+                $pinned
+            );
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+
+        return response()->json([
+            'ok' => true,
+            'pinned' => $pinned,
+            'pinned_at' => $pinnedAt,
+        ]);
+    }
+
     public function messages(Request $request, Conversation $conversation): JsonResponse
     {
         $perPage = $request->integer('per_page');
@@ -1113,6 +1157,17 @@ class MessengerController extends Controller
         }
 
         return response()->json(['updated' => $updated]);
+    }
+
+    public function markUnread(Request $request, Conversation $conversation): JsonResponse
+    {
+        try {
+            $this->messenger->markUnread($request->user(), $conversation);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+
+        return response()->json(['ok' => true]);
     }
 
     public function markDelivered(Request $request, Conversation $conversation): JsonResponse

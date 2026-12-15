@@ -73,4 +73,10 @@ return [
         'force_local' => (bool) env('VIDEO_FORCE_LOCAL', false),
     ],
 
+    'webpush' => [
+        'subject' => env('VAPID_SUBJECT', 'mailto:support@zanburak.ir'),
+        'public_key' => env('VAPID_PUBLIC_KEY'),
+        'private_key' => env('VAPID_PRIVATE_KEY'),
+    ],
+
 ];

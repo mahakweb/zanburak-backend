@@ -28,6 +28,7 @@
         "mehradsadeghi/laravel-filter-querystring": "^1.1",
         "meilisearch/meilisearch-php": "^1.16",
         "melipayamak/php": "1.0.0",
+        "minishlink/web-push": "^11.0",
         "morilog/jalali": "^3.5",
         "overtrue/laravel-follow": "^5.3",
         "overtrue/laravel-subscribe": "^4.1",

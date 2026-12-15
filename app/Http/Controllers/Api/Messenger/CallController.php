@@ -46,6 +46,74 @@ class CallController extends Controller
         }
     }
 
+    public function index(Request $request): JsonResponse
+    {
+        $limit = (int) $request->query('limit', 30);
+        $beforeId = $request->filled('before_id') ? (int) $request->query('before_id') : null;
+        $result = $this->calls->listUserCalls($request->user(), $limit, $beforeId);
+
+        return response()->json($result);
+    }
+
+    public function destroy(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'call_uuids' => 'sometimes|array',
+            'call_uuids.*' => 'string|max:64',
+            'all' => 'sometimes|boolean',
+            'for_everyone' => 'sometimes|boolean',
+        ]);
+
+        $res = $this->calls->deleteCalls(
+            $request->user(),
+            $data['call_uuids'] ?? [],
+            (bool) ($data['all'] ?? false),
+            (bool) ($data['for_everyone'] ?? false)
+        );
+
+        return response()->json(['ok' => true, ...$res]);
+    }
+
+    public function show(Request $request, string $callUuid): JsonResponse
+    {
+        try {
+            $payload = $this->calls->getCallForParticipant($request->user(), $callUuid);
+
+            return response()->json($payload);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], $this->statusFromException($e, 404));
+        }
+    }
+
+    public function pushReject(Request $request, string $callUuid): JsonResponse
+    {
+        $uid = (int) $request->query('uid', 0);
+        $expires = (int) $request->query('expires', 0);
+        $sig = (string) $request->query('sig', '');
+
+        if ($uid <= 0 || $expires < time() || $sig === '') {
+            return response()->json(['message' => 'لینک نامعتبر یا منقضی شده است.'], 403);
+        }
+
+        $expected = \App\Services\Messenger\CallService::signPushReject($callUuid, $uid, $expires);
+        if (! hash_equals($expected, $sig)) {
+            return response()->json(['message' => 'امضای درخواست نامعتبر است.'], 403);
+        }
+
+        $user = \App\Models\User::query()->find($uid);
+        if (! $user) {
+            return response()->json(['message' => 'کاربر یافت نشد.'], 404);
+        }
+
+        try {
+            $call = $this->calls->rejectCall($user, $callUuid, 'rejected');
+
+            return response()->json(['ok' => true, 'call' => $call]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['ok' => false, 'message' => $e->getMessage()], $this->statusFromException($e, 409));
+        }
+    }
+
     public function accept(Request $request, string $callUuid): JsonResponse
     {
         try {

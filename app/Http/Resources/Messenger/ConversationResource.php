@@ -88,6 +88,7 @@ class ConversationResource extends JsonResource
                         'cleared_at' => $pivot->cleared_at,
                         'deleted_at' => $pivot->deleted_at,
                         'muted_at' => $pivot->muted_at,
+                        'archived_at' => $pivot->archived_at ?? null,
                         'muted_until' => $pivot->muted_until ?? null,
                         'notification_mode' => $pivot->notification_mode ?? 'all',
                         'is_banned' => (bool) ($pivot->is_banned ?? false),

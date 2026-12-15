@@ -28,10 +28,17 @@ class MessengerSettingsController extends Controller
         $schema = MessengerSystemConfig::schema();
         $rules = [];
         foreach ($schema as $key => $meta) {
+            if (($meta['type'] === 'json' || $meta['type'] === 'array') && is_string($request->input($key))) {
+                $decoded = json_decode((string) $request->input($key), true);
+                if (is_array($decoded)) {
+                    $request->merge([$key => $decoded]);
+                }
+            }
             $rules[$key] = match ($meta['type']) {
                 'boolean' => 'sometimes|boolean',
                 'integer' => 'sometimes|integer',
                 'float' => 'sometimes|numeric',
+                'json', 'array' => 'sometimes|nullable|array',
                 default => 'sometimes|nullable|string|max:2000',
             };
         }
@@ -70,15 +77,19 @@ class MessengerSettingsController extends Controller
     public function users(Request $request): JsonResponse
     {
         $q = trim((string) $request->query('q', ''));
-        $query = User::query()->select(['id', 'username', 'email', 'first_name', 'last_name', 'created_at']);
+        $query = User::query()->select(['id', 'username', 'email', 'mobile', 'first_name', 'last_name', 'created_at']);
 
         if ($q !== '') {
-            $like = '%'.$q.'%';
-            $query->where(function ($b) use ($like) {
+            $like = '%'.str_replace(['%', '_'], ['\\%', '\\_'], $q).'%';
+            $query->where(function ($b) use ($like, $q) {
                 $b->where('username', 'like', $like)
                     ->orWhere('email', 'like', $like)
+                    ->orWhere('mobile', 'like', $like)
                     ->orWhere('first_name', 'like', $like)
                     ->orWhere('last_name', 'like', $like);
+                if (ctype_digit($q)) {
+                    $b->orWhere('id', (int) $q);
+                }
             });
         }
 
@@ -92,12 +103,15 @@ class MessengerSettingsController extends Controller
 
         $data = $users->map(function (User $user) use ($overrides, $default) {
             $override = $overrides->has($user->id) ? $overrides[$user->id] : null;
+            $full = trim(($user->first_name ?? '').' '.($user->last_name ?? ''));
+            $label = $full !== '' ? $full : ($user->username ?: $user->email ?: ('#'.$user->id));
 
             return [
                 'id' => $user->id,
                 'username' => $user->username,
                 'email' => $user->email,
-                'name' => trim(($user->first_name ?? '').' '.($user->last_name ?? '')),
+                'mobile' => $user->mobile,
+                'name' => $label,
                 'access_enabled' => $override,
                 'effective_access' => $override === null ? $default : (bool) $override,
                 'inherits_default' => $override === null,

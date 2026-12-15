@@ -83,6 +83,14 @@ class MessengerService
                 'users:id,first_name,last_name,username,profile_pic,last_seen',
                 'users.messengerSettings',
             ])
+            ->orderByRaw(
+                '(SELECT pinned_at FROM conversation_user WHERE conversation_id = conversations.id AND user_id = ? AND deleted_at IS NULL LIMIT 1) IS NOT NULL DESC',
+                [$user->id]
+            )
+            ->orderByRaw(
+                '(SELECT pinned_at FROM conversation_user WHERE conversation_id = conversations.id AND user_id = ? AND deleted_at IS NULL LIMIT 1) DESC',
+                [$user->id]
+            )
             ->orderByDesc('last_message_at')
             ->paginate($perPage);
 
@@ -244,6 +252,12 @@ class MessengerService
                     continue;
                 }
                 $unread++;
+            }
+            if ($unread === 0 && ! $conversation->isSaved() && $conversation->relationLoaded('users')) {
+                $mePivot = $conversation->users->firstWhere('id', $user->id)?->pivot;
+                if (! empty($mePivot?->marked_unread)) {
+                    $unread = 1;
+                }
             }
 
             // Apply peer last_read receipts to list seed / last_message ticks.
@@ -694,6 +708,66 @@ class MessengerService
         $this->emitEvent($user->id, $conversation->id, 'conversation.muted', [
             'conversation_id' => $conversation->id,
             'muted' => $mute,
+        ]);
+    }
+
+    public function archiveConversation(User $user, Conversation $conversation, bool $archive = true): ?string
+    {
+        $this->assertParticipant($user, $conversation);
+        if ($conversation->isSaved() && $archive) {
+            return null;
+        }
+        $archivedAt = $archive ? now() : null;
+        $conversation->users()->updateExistingPivot($user->id, [
+            'archived_at' => $archivedAt,
+        ]);
+
+        $iso = $archivedAt ? $archivedAt->toIso8601String() : null;
+
+        $this->emitEvent($user->id, $conversation->id, 'conversation.archived', [
+            'conversation_id' => $conversation->id,
+            'archived' => $archive,
+            'archived_at' => $iso,
+        ]);
+
+        return $iso;
+    }
+
+    public function pinConversation(User $user, Conversation $conversation, bool $pin = true): ?string
+    {
+        $this->assertParticipant($user, $conversation);
+        if ($conversation->isSaved() && $pin) {
+            return null;
+        }
+        $pinnedAt = $pin ? now() : null;
+        $conversation->users()->updateExistingPivot($user->id, [
+            'pinned_at' => $pinnedAt,
+        ]);
+
+        $iso = $pinnedAt ? $pinnedAt->toIso8601String() : null;
+
+        $this->emitEvent($user->id, $conversation->id, 'conversation.pinned', [
+            'conversation_id' => $conversation->id,
+            'pinned' => $pin,
+            'pinned_at' => $iso,
+        ]);
+
+        return $iso;
+    }
+
+    public function markUnread(User $user, Conversation $conversation): void
+    {
+        $this->assertParticipant($user, $conversation);
+        if ($conversation->isSaved()) {
+            return;
+        }
+        $conversation->users()->updateExistingPivot($user->id, [
+            'marked_unread' => true,
+        ]);
+
+        $this->emitEvent($user->id, $conversation->id, 'conversation.unread', [
+            'conversation_id' => $conversation->id,
+            'marked_unread' => true,
         ]);
     }
 
@@ -2755,6 +2829,10 @@ class MessengerService
         }
 
         if (! $hasUnread) {
+            $conversation->users()->updateExistingPivot($user->id, [
+                'marked_unread' => false,
+            ]);
+
             return 0;
         }
 
@@ -2792,6 +2870,7 @@ class MessengerService
         $conversation->users()->updateExistingPivot($user->id, [
             'last_read_at' => $readAt,
             'last_read_message_id' => $nextLastReadMsgId > 0 ? $nextLastReadMsgId : null,
+            'marked_unread' => false,
         ]);
 
         if ($this->outbox->isActive()) {
@@ -4161,6 +4240,108 @@ class MessengerService
      * E2E ciphertext (no reply) is identical for every viewer — serialize once
      * and fan out so send latency stays O(1) DB work instead of O(N) reloads.
      */
+    protected function dispatchWebPushForNewMessage(
+        Conversation $conversation,
+        Message $message,
+        array $recipientIds,
+        $recipients
+    ): void {
+        if ($recipientIds === [] || ! empty($message->meta['silent'])) {
+            return;
+        }
+
+        $author = ($message->relationLoaded('user') && $message->user)
+            ? $message->user
+            : ($recipients->get((int) $message->user_id) ?? User::query()->find($message->user_id));
+
+        $senderName = $author
+            ? (trim(($author->first_name ?? '') . ' ' . ($author->last_name ?? '')) ?: ($author->username ? '@' . $author->username : 'پیام‌رسان زنبورک'))
+            : 'پیام‌رسان زنبورک';
+
+        $convType = (string) ($conversation->type ?? 'private');
+        $title = ($convType === 'group' || $convType === 'channel')
+            ? ($conversation->title ? "{$senderName} ({$conversation->title})" : $senderName)
+            : $senderName;
+
+        $meta = is_array($message->meta) ? $message->meta : [];
+        $rawBody = trim((string) ($message->body ?? ''));
+        $looksCiphertext = $rawBody !== '' && (
+            (! preg_match('/\s/', $rawBody) && strlen($rawBody) >= 16 && preg_match('/^[A-Za-z0-9+\/=_-]+$/', $rawBody))
+            || (! preg_match('/\s/', $rawBody) && preg_match('/^[A-Za-z0-9+\/=_-]+:[A-Za-z0-9+\/=_-]+/', $rawBody))
+            || (str_starts_with($rawBody, '{') && (str_contains($rawBody, '"ct"') || str_contains($rawBody, '"ciphertext"') || str_contains($rawBody, '"iv"')))
+        );
+        $isEncrypted = ! empty($message->is_encrypted)
+            || ! empty($conversation->is_encrypted)
+            || ! empty($meta['encrypted'])
+            || ! empty($meta['e2e'])
+            || $looksCiphertext;
+
+        $msgType = (string) ($message->type ?? 'text');
+        $callLogData = null;
+        if (($meta['event'] ?? null) === 'call_log' || $msgType === 'call' || $msgType === 'call_log') {
+            $decoded = ($rawBody !== '' && str_starts_with($rawBody, '{')) ? json_decode($rawBody, true) : null;
+            $callLogData = is_array($decoded) ? array_merge($meta, $decoded) : $meta;
+        } elseif ($msgType === 'system' && $rawBody !== '' && str_starts_with($rawBody, '{')) {
+            $decoded = json_decode($rawBody, true);
+            if (is_array($decoded) && ($decoded['event'] ?? null) === 'call_log') {
+                $callLogData = $decoded;
+            }
+        }
+
+        if ($callLogData !== null) {
+            $isVideo = ($callLogData['call_type'] ?? $callLogData['type'] ?? '') === 'video';
+            $callStatus = strtolower((string) ($callLogData['status'] ?? ''));
+            $body = match ($callStatus) {
+                'missed', 'unanswered', 'no_answer', 'timeout' => $isVideo ? '📹 تماس تصویری از دست‌رفته' : '📞 تماس صوتی از دست‌رفته',
+                'rejected', 'declined' => $isVideo ? '📹 تماس تصویری رد شده' : '📞 تماس صوتی رد شده',
+                'cancelled', 'canceled' => $isVideo ? '📹 تماس تصویری لغو شده' : '📞 تماس صوتی لغو شده',
+                default => $isVideo ? '📹 تماس تصویری' : '📞 تماس صوتی',
+            };
+        } elseif ($isEncrypted) {
+            $body = match ($msgType) {
+                'photo' => ! empty($meta['sticker']) ? "استیکر جدید از {$senderName}" : "🖼 عکس جدید از {$senderName}",
+                'video' => ! empty($meta['animation']) ? "گیف جدید از {$senderName}" : "🎬 ویدیو جدید از {$senderName}",
+                'voice' => "🎤 پیام صوتی جدید از {$senderName}",
+                'audio' => "🎵 موزیک جدید از {$senderName}",
+                'file' => "📎 فایل جدید از {$senderName}",
+                'location' => "📍 موقعیت مکانی از {$senderName}",
+                'contact' => "👤 مخاطب از {$senderName}",
+                'call' => "📞 تماس از {$senderName}",
+                default => "پیام جدید از {$senderName}",
+            };
+        } else {
+            $body = match ($msgType) {
+                'photo' => ! empty($meta['sticker']) ? 'استیکر' : ($rawBody !== '' ? "🖼 {$rawBody}" : '🖼 عکس'),
+                'video' => ! empty($meta['animation']) ? 'گیف' : ($rawBody !== '' ? "🎬 {$rawBody}" : '🎬 ویدیو'),
+                'voice' => '🎤 پیام صوتی',
+                'audio' => ! empty($meta['title']) ? "🎵 {$meta['title']}" : '🎵 موزیک',
+                'file' => ! empty($meta['name']) ? "📎 {$meta['name']}" : '📎 فایل',
+                'location' => '📍 موقعیت مکانی',
+                'contact' => '👤 مخاطب',
+                'call' => '📞 تماس',
+                default => $rawBody !== '' ? mb_substr($rawBody, 0, 140) : "پیام جدید از {$senderName}",
+            };
+        }
+
+        $payload = [
+            'title' => $title,
+            'body' => $body,
+            'icon' => '/icons/messenger-192.png',
+            'badge' => '/icons/messenger-badge-96.png?v=2',
+            'conversation_id' => (int) $conversation->id,
+            'url' => "/messenger/{$conversation->id}",
+            'sender_id' => (int) $message->user_id,
+            'sender_name' => $senderName,
+            'group_title' => ($convType === 'group' || $convType === 'channel') ? (string) ($conversation->title ?? '') : '',
+        ];
+
+        dispatch(new \App\Jobs\SendMessengerWebPushJob(
+            (int) $conversation->id,
+            array_values(array_map('intval', $recipientIds)),
+            $payload
+        ))->afterResponse();
+    }
+
     protected function notifyMessageToAllParticipants(
         Conversation $conversation,
         Message $message,
@@ -4185,6 +4366,10 @@ class MessengerService
             ->whereIn('id', $recipientIds)
             ->get()
             ->keyBy('id');
+
+        if ($type === 'message.new') {
+            $this->dispatchWebPushForNewMessage($conversation, $message, $recipientIds, $recipients);
+        }
 
         // Identical E2E ciphertext (no reply): serialize the envelope once, then
         // stamp per-viewer user briefs so privacy / reaction "me" are not the sender's.

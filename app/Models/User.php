@@ -815,7 +815,7 @@ class User extends Authenticatable implements MustVerifyEmail
     {
         return $this->belongsToMany(Conversation::class, 'conversation_user')
             ->withTimestamps()
-            ->withPivot(['last_read_at', 'cleared_at', 'deleted_at', 'muted_at']);
+            ->withPivot(['last_read_at', 'cleared_at', 'deleted_at', 'muted_at', 'archived_at']);
     }
 
     public function contacts()

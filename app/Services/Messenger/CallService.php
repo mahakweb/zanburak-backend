@@ -285,6 +285,32 @@ class CallService
             'ring_timeout_seconds' => $ringTimeout,
         ], false);
 
+        $callerName = trim(($caller->first_name ?? '') . ' ' . ($caller->last_name ?? ''))
+            ?: ($caller->username ? '@' . $caller->username : 'کاربر زنبورک');
+        $expires = time() + max(120, $ringTimeout + 60);
+        $sig = self::signPushReject((string) $call->call_uuid, (int) $callee->id, $expires);
+        $rejectUrl = "/api/messenger/calls/{$call->call_uuid}/push-reject?uid={$callee->id}&expires={$expires}&sig={$sig}";
+
+        dispatch(new \App\Jobs\SendMessengerWebPushJob(
+            (int) $conversation->id,
+            [(int) $callee->id],
+            [
+                'type' => 'call.incoming',
+                'title' => $callerName,
+                'body' => $type === MessengerCall::TYPE_VIDEO ? '📹 تماس تصویری ورودی' : '📞 تماس صوتی ورودی',
+                'icon' => '/icons/messenger-192.png',
+                'badge' => '/icons/messenger-badge-96.png?v=2',
+                'conversation_id' => (int) $conversation->id,
+                'call_uuid' => (string) $call->call_uuid,
+                'call_type' => (string) $type,
+                'url' => "/messenger/{$conversation->id}?call_uuid={$call->call_uuid}&call_action=show",
+                'answer_url' => "/messenger/{$conversation->id}?call_uuid={$call->call_uuid}&call_action=answer",
+                'reject_url' => $rejectUrl,
+                'sender_id' => (int) $caller->id,
+                'sender_name' => $callerName,
+            ]
+        ))->afterResponse();
+
         return [
             'call' => $serialized,
             'ice_servers' => $callerIce,
@@ -435,9 +461,206 @@ class CallService
         $this->messenger->emitEvent((int) $call->caller_id, (int) $call->conversation_id, 'call.ended', $payload, false);
         $this->messenger->emitEvent((int) $call->callee_id, (int) $call->conversation_id, 'call.ended', $payload, false);
 
+        if ((int) $user->id !== (int) $call->callee_id) {
+            dispatch(new \App\Jobs\SendMessengerWebPushJob(
+                (int) $call->conversation_id,
+                [(int) $call->callee_id],
+                [
+                    'type' => 'call.ended',
+                    'call_uuid' => (string) $call->call_uuid,
+                    'conversation_id' => (int) $call->conversation_id,
+                ]
+            ))->afterResponse();
+        }
+
         $this->postCallSystemMessage($call);
 
         return $serialized;
+    }
+
+    /**
+     * @return array{data: array<int, array<string, mixed>>, meta: array{has_more: bool, next_before_id: int|null}}
+     */
+    public function listUserCalls(User $user, int $limit = 30, ?int $beforeId = null): array
+    {
+        $limit = max(1, min(60, $limit));
+
+        $query = MessengerCall::query()
+            ->where(function ($q) use ($user) {
+                $q->where(function ($c) use ($user) {
+                    $c->where('caller_id', $user->id)->whereNull('deleted_by_caller_at');
+                })->orWhere(function ($c) use ($user) {
+                    $c->where('callee_id', $user->id)->whereNull('deleted_by_callee_at');
+                });
+            })
+            ->with(['caller', 'callee'])
+            ->orderByDesc('id');
+
+        if ($beforeId !== null && $beforeId > 0) {
+            $query->where('id', '<', $beforeId);
+        }
+
+        $rows = $query->limit($limit + 1)->get();
+        $hasMore = $rows->count() > $limit;
+        if ($hasMore) {
+            $rows = $rows->take($limit);
+        }
+
+        $convIds = $rows->pluck('conversation_id')->filter()->unique()->values()->all();
+        $msgIdByUuid = [];
+        if ($convIds !== []) {
+            $sysMsgs = \App\Models\Message::query()
+                ->visibleTo($user)
+                ->whereIn('conversation_id', $convIds)
+                ->where('type', 'system')
+                ->where('body', 'like', '%call_log%')
+                ->orderByDesc('id')
+                ->limit(count($rows) * 3)
+                ->get(['id', 'body']);
+
+            foreach ($sysMsgs as $m) {
+                if (! is_string($m->body) || $m->body === '') {
+                    continue;
+                }
+                $parsed = json_decode($m->body, true);
+                if (is_array($parsed) && ! empty($parsed['call_uuid']) && ! isset($msgIdByUuid[$parsed['call_uuid']])) {
+                    $msgIdByUuid[$parsed['call_uuid']] = (int) $m->id;
+                }
+            }
+        }
+
+        $items = $rows->map(function (MessengerCall $call) use ($user, $msgIdByUuid) {
+            $isMine = (int) $call->caller_id === (int) $user->id;
+            $peer = $isMine ? $call->callee : $call->caller;
+            $base = $this->serializeCall($call, $call->caller, $call->callee);
+            $base['id'] = (int) $call->id;
+            $base['direction'] = $isMine ? 'outgoing' : 'incoming';
+            $base['message_id'] = $msgIdByUuid[$call->call_uuid] ?? null;
+            $base['peer'] = $peer
+                ? (new UserBriefResource($peer))->forViewer($user)->resolve()
+                : null;
+
+            return $base;
+        })->values()->all();
+
+        $lastRow = $rows->last();
+
+        return [
+            'data' => $items,
+            'meta' => [
+                'has_more' => $hasMore,
+                'next_before_id' => $lastRow ? (int) $lastRow->id : null,
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<int, string>  $callUuids
+     * @return array{deleted_count: int, deleted_messages: array<int, array{conversation_id: int, message_id: int}>}
+     */
+    public function deleteCalls(User $user, array $callUuids = [], bool $all = false, bool $forEveryone = false): array
+    {
+        $query = MessengerCall::query()
+            ->where(function ($q) use ($user) {
+                $q->where(function ($c) use ($user) {
+                    $c->where('caller_id', $user->id)->whereNull('deleted_by_caller_at');
+                })->orWhere(function ($c) use ($user) {
+                    $c->where('callee_id', $user->id)->whereNull('deleted_by_callee_at');
+                });
+            })
+            ->with(['caller']);
+
+        if (! $all) {
+            $uuids = array_values(array_filter(array_map('strval', $callUuids)));
+            if ($uuids === []) {
+                return ['deleted_count' => 0, 'deleted_messages' => []];
+            }
+            $query->whereIn('call_uuid', $uuids);
+        }
+
+        $calls = $query->get();
+        if ($calls->isEmpty()) {
+            return ['deleted_count' => 0, 'deleted_messages' => []];
+        }
+
+        $callByUuid = $calls->keyBy('call_uuid');
+        $convIds = $calls->pluck('conversation_id')->filter()->unique()->values()->all();
+        $deletedMessages = [];
+
+        if ($convIds !== []) {
+            $sysMsgs = \App\Models\Message::query()
+                ->whereIn('conversation_id', $convIds)
+                ->where('type', 'system')
+                ->where('body', 'like', '%call_log%')
+                ->get();
+
+            foreach ($sysMsgs as $msg) {
+                $parsed = is_string($msg->body) ? json_decode($msg->body, true) : null;
+                $uuid = is_array($parsed) ? ($parsed['call_uuid'] ?? null) : null;
+                if (! $uuid || ! $callByUuid->has($uuid)) {
+                    continue;
+                }
+                /** @var MessengerCall $call */
+                $call = $callByUuid->get($uuid);
+                try {
+                    $actor = $forEveryone ? ($call->caller ?: $user) : $user;
+                    $this->messenger->deleteMessage($actor, $msg, $forEveryone ? 'everyone' : 'me');
+                    $deletedMessages[] = [
+                        'conversation_id' => (int) $msg->conversation_id,
+                        'message_id' => (int) $msg->id,
+                    ];
+                } catch (\Throwable $e) {
+                    report($e);
+                }
+            }
+        }
+
+        $now = now();
+        foreach ($calls as $call) {
+            if ($forEveryone) {
+                $call->delete();
+            } else {
+                $patch = [];
+                if ((int) $call->caller_id === (int) $user->id) {
+                    $patch['deleted_by_caller_at'] = $now;
+                }
+                if ((int) $call->callee_id === (int) $user->id) {
+                    $patch['deleted_by_callee_at'] = $now;
+                }
+                if ($patch !== []) {
+                    $call->forceFill($patch)->save();
+                }
+            }
+        }
+
+        return [
+            'deleted_count' => $calls->count(),
+            'deleted_messages' => $deletedMessages,
+        ];
+    }
+
+    public static function signPushReject(string $callUuid, int $userId, int $expires): string
+    {
+        return hash_hmac(
+            'sha256',
+            "call-reject:{$callUuid}:{$userId}:{$expires}",
+            (string) config('app.key')
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getCallForParticipant(User $user, string $callUuid): array
+    {
+        $call = $this->findCallForParticipant($user, $callUuid);
+        $ringTimeout = max(15, (int) config('messenger.calls.ring_timeout_seconds', 45));
+
+        return [
+            'call' => $this->serializeCall($call),
+            'ice_servers' => $this->getIceServers($user),
+            'ring_timeout_seconds' => $ringTimeout,
+        ];
     }
 
     protected function postCallSystemMessage(MessengerCall $call): void

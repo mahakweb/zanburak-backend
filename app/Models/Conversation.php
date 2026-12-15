@@ -75,7 +75,7 @@ class Conversation extends Model
             ->withTimestamps()
             ->withPivot([
                 'role', 'nickname', 'custom_title', 'last_read_at', 'last_read_message_id',
-                'cleared_at', 'deleted_at', 'muted_at', 'muted_until', 'is_banned', 'is_active',
+                'cleared_at', 'deleted_at', 'muted_at', 'archived_at', 'pinned_at', 'marked_unread', 'muted_until', 'is_banned', 'is_active',
                 'joined_at', 'notification_mode', 'message_count', 'badges',
             ]);
     }

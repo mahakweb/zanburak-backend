@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\Messenger\ContactController;
 use App\Http\Controllers\Api\Messenger\GroupChannelController;
 use App\Http\Controllers\Api\Messenger\MessengerController;
 use App\Http\Controllers\Api\Messenger\MessengerCryptoController;
+use App\Http\Controllers\Api\Messenger\PushSubscriptionController;
 use App\Http\Controllers\Api\Messenger\StickerPackController;
 use Illuminate\Support\Facades\Route;
 
@@ -14,6 +15,10 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
     Route::get('/media-signed/{message}', [MessengerCryptoController::class, 'streamSignedMedia'])
         ->middleware('signed')
         ->name('media.signed');
+
+    // Signed background push-reject (used by Service Worker when app/browser is closed)
+    Route::post('/calls/{callUuid}/push-reject', [CallController::class, 'pushReject'])
+        ->name('calls.push-reject');
 
     Route::middleware(['auth:sanctum', 'messenger.access'])->group(function () {
 
@@ -53,6 +58,8 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::delete('/conversations/{conversation}', [MessengerController::class, 'deleteConversation'])->middleware('throttle:messenger.destructive')->name('conversations.delete');
         Route::post('/conversations/{conversation}/clear', [MessengerController::class, 'clearConversation'])->middleware('throttle:messenger.destructive')->name('conversations.clear');
         Route::post('/conversations/{conversation}/mute', [MessengerController::class, 'muteConversation'])->name('conversations.mute');
+        Route::post('/conversations/{conversation}/archive', [MessengerController::class, 'archiveConversation'])->name('conversations.archive');
+        Route::post('/conversations/{conversation}/pin', [MessengerController::class, 'pinConversation'])->name('conversations.pin');
 
         // Groups & Channels
         Route::post('/groups', [GroupChannelController::class, 'createGroup'])->middleware('throttle:messenger.destructive')->name('groups.create');
@@ -119,6 +126,7 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
 
         Route::post('/conversations/{conversation}/typing', [MessengerController::class, 'typing'])->middleware('throttle:messenger.typing')->name('conversations.typing');
         Route::post('/conversations/{conversation}/read', [MessengerController::class, 'markRead'])->name('conversations.read');
+        Route::post('/conversations/{conversation}/unread', [MessengerController::class, 'markUnread'])->name('conversations.unread');
         Route::post('/conversations/{conversation}/delivered', [MessengerController::class, 'markDelivered'])->name('conversations.delivered');
 
         // Presence (heartbeat / explicit offline)
@@ -174,8 +182,16 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::get('/unread-count', [MessengerController::class, 'unreadCount'])->name('unread-count');
         Route::get('/sync', [MessengerController::class, 'sync'])->middleware('throttle:messenger.sync')->name('sync');
 
+        // Web Push (VAPID) subscriptions
+        Route::get('/push-subscriptions/public-key', [PushSubscriptionController::class, 'publicKey'])->name('push-subscriptions.public-key');
+        Route::post('/push-subscriptions', [PushSubscriptionController::class, 'store'])->name('push-subscriptions.store');
+        Route::delete('/push-subscriptions', [PushSubscriptionController::class, 'destroy'])->name('push-subscriptions.destroy');
+
         // 1-to-1 Voice & Video Calls (WebRTC + Coturn)
+        Route::get('/calls', [CallController::class, 'index'])->name('calls.index');
+        Route::delete('/calls', [CallController::class, 'destroy'])->name('calls.destroy');
         Route::get('/calls/ice-servers', [CallController::class, 'iceServers'])->name('calls.ice-servers');
+        Route::get('/calls/{callUuid}', [CallController::class, 'show'])->whereUuid('callUuid')->name('calls.show');
         Route::post('/calls/initiate', [CallController::class, 'initiate'])->middleware('throttle:messenger.send')->name('calls.initiate');
         Route::post('/calls/{callUuid}/accept', [CallController::class, 'accept'])->name('calls.accept');
         Route::post('/calls/{callUuid}/reject', [CallController::class, 'reject'])->name('calls.reject');
