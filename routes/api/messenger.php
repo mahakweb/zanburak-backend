@@ -16,9 +16,15 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         ->middleware('signed')
         ->name('media.signed');
 
-    // Signed background push-reject (used by Service Worker when app/browser is closed)
+    // Signed background push actions (used by Service Worker when app/browser is closed)
     Route::post('/calls/{callUuid}/push-reject', [CallController::class, 'pushReject'])
         ->name('calls.push-reject');
+    Route::get('/calls/{callUuid}/push-status', [CallController::class, 'pushStatus'])
+        ->name('calls.push-status');
+    Route::get('/avatar-initials', [MessengerController::class, 'avatarInitials'])
+        ->name('avatar-initials');
+    Route::get('/push-avatar', [MessengerController::class, 'pushAvatar'])
+        ->name('push-avatar');
 
     Route::middleware(['auth:sanctum', 'messenger.access'])->group(function () {
 

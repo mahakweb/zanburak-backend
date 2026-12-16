@@ -114,6 +114,30 @@ class CallController extends Controller
         }
     }
 
+    public function pushStatus(Request $request, string $callUuid): JsonResponse
+    {
+        $uid = (int) $request->query('uid', 0);
+        $expires = (int) $request->query('expires', 0);
+        $sig = (string) $request->query('sig', '');
+
+        if ($uid <= 0 || $sig === '') {
+            return response()->json(['alive' => false, 'status' => 'invalid'], 403);
+        }
+
+        $expected = \App\Services\Messenger\CallService::signPushStatus($callUuid, $uid, $expires);
+        if (! hash_equals($expected, $sig)) {
+            return response()->json(['alive' => false, 'status' => 'invalid_signature'], 403);
+        }
+
+        if ($expires < time()) {
+            return response()->json(['alive' => false, 'status' => 'expired'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        return response()->json($this->calls->getPushCallStatus($callUuid, $uid))
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+    }
+
     public function accept(Request $request, string $callUuid): JsonResponse
     {
         try {

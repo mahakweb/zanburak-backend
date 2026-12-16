@@ -4246,13 +4246,22 @@ class MessengerService
         array $recipientIds,
         $recipients
     ): void {
-        if ($recipientIds === [] || ! empty($message->meta['silent'])) {
+        if ($conversation->type === Conversation::TYPE_SAVED || ! empty($message->meta['silent'])) {
             return;
         }
 
-        $author = ($message->relationLoaded('user') && $message->user)
+        $senderId = (int) $message->user_id;
+        $pushRecipientIds = array_values(array_filter(
+            array_map('intval', $recipientIds),
+            static fn (int $id): bool => $id > 0 && $id !== $senderId
+        ));
+        if ($pushRecipientIds === []) {
+            return;
+        }
+
+        $author = ($message->relationLoaded('user') && $message->user && (int) $message->user->id === $senderId)
             ? $message->user
-            : ($recipients->get((int) $message->user_id) ?? User::query()->find($message->user_id));
+            : ($recipients->get($senderId) ?? User::query()->find($senderId));
 
         $senderName = $author
             ? (trim(($author->first_name ?? '') . ' ' . ($author->last_name ?? '')) ?: ($author->username ? '@' . $author->username : 'پیام‌رسان زنبورک'))
@@ -4299,15 +4308,15 @@ class MessengerService
             };
         } elseif ($isEncrypted) {
             $body = match ($msgType) {
-                'photo' => ! empty($meta['sticker']) ? "استیکر جدید از {$senderName}" : "🖼 عکس جدید از {$senderName}",
-                'video' => ! empty($meta['animation']) ? "گیف جدید از {$senderName}" : "🎬 ویدیو جدید از {$senderName}",
-                'voice' => "🎤 پیام صوتی جدید از {$senderName}",
-                'audio' => "🎵 موزیک جدید از {$senderName}",
-                'file' => "📎 فایل جدید از {$senderName}",
-                'location' => "📍 موقعیت مکانی از {$senderName}",
-                'contact' => "👤 مخاطب از {$senderName}",
-                'call' => "📞 تماس از {$senderName}",
-                default => "پیام جدید از {$senderName}",
+                'photo' => ! empty($meta['sticker']) ? 'استیکر جدید' : '🖼 عکس جدید',
+                'video' => ! empty($meta['animation']) ? 'گیف جدید' : '🎬 ویدیو جدید',
+                'voice' => '🎤 پیام صوتی جدید',
+                'audio' => '🎵 موزیک جدید',
+                'file' => '📎 فایل جدید',
+                'location' => '📍 موقعیت مکانی',
+                'contact' => '👤 مخاطب',
+                'call' => '📞 تماس',
+                default => 'پیام جدید',
             };
         } else {
             $body = match ($msgType) {
@@ -4319,25 +4328,25 @@ class MessengerService
                 'location' => '📍 موقعیت مکانی',
                 'contact' => '👤 مخاطب',
                 'call' => '📞 تماس',
-                default => $rawBody !== '' ? mb_substr($rawBody, 0, 140) : "پیام جدید از {$senderName}",
+                default => $rawBody !== '' ? mb_substr($rawBody, 0, 140) : 'پیام جدید',
             };
         }
 
         $payload = [
             'title' => $title,
             'body' => $body,
-            'icon' => '/icons/messenger-192.png',
+            'icon' => \App\Jobs\SendMessengerWebPushJob::resolveUserIcon($author, $senderName),
             'badge' => '/icons/messenger-badge-96.png?v=2',
             'conversation_id' => (int) $conversation->id,
             'url' => "/messenger/{$conversation->id}",
-            'sender_id' => (int) $message->user_id,
+            'sender_id' => $senderId,
             'sender_name' => $senderName,
             'group_title' => ($convType === 'group' || $convType === 'channel') ? (string) ($conversation->title ?? '') : '',
         ];
 
         dispatch(new \App\Jobs\SendMessengerWebPushJob(
             (int) $conversation->id,
-            array_values(array_map('intval', $recipientIds)),
+            $pushRecipientIds,
             $payload
         ))->afterResponse();
     }

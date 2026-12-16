@@ -289,7 +289,10 @@ class CallService
             ?: ($caller->username ? '@' . $caller->username : 'کاربر زنبورک');
         $expires = time() + max(120, $ringTimeout + 60);
         $sig = self::signPushReject((string) $call->call_uuid, (int) $callee->id, $expires);
+        $statusSig = self::signPushStatus((string) $call->call_uuid, (int) $callee->id, $expires);
         $rejectUrl = "/api/messenger/calls/{$call->call_uuid}/push-reject?uid={$callee->id}&expires={$expires}&sig={$sig}";
+        $statusUrl = "/api/messenger/calls/{$call->call_uuid}/push-status?uid={$callee->id}&expires={$expires}&sig={$statusSig}";
+        $pushTopic = self::webPushTopic((string) $call->call_uuid);
 
         dispatch(new \App\Jobs\SendMessengerWebPushJob(
             (int) $conversation->id,
@@ -298,7 +301,7 @@ class CallService
                 'type' => 'call.incoming',
                 'title' => $callerName,
                 'body' => $type === MessengerCall::TYPE_VIDEO ? '📹 تماس تصویری ورودی' : '📞 تماس صوتی ورودی',
-                'icon' => '/icons/messenger-192.png',
+                'icon' => \App\Jobs\SendMessengerWebPushJob::resolveUserIcon($caller, $callerName),
                 'badge' => '/icons/messenger-badge-96.png?v=2',
                 'conversation_id' => (int) $conversation->id,
                 'call_uuid' => (string) $call->call_uuid,
@@ -306,8 +309,12 @@ class CallService
                 'url' => "/messenger/{$conversation->id}?call_uuid={$call->call_uuid}&call_action=show",
                 'answer_url' => "/messenger/{$conversation->id}?call_uuid={$call->call_uuid}&call_action=answer",
                 'reject_url' => $rejectUrl,
+                'status_url' => $statusUrl,
                 'sender_id' => (int) $caller->id,
                 'sender_name' => $callerName,
+                'topic' => $pushTopic,
+                'ttl' => max(15, (int) $ringTimeout),
+                'expires_at' => (time() + max(15, (int) $ringTimeout)) * 1000,
             ]
         ))->afterResponse();
 
@@ -461,17 +468,21 @@ class CallService
         $this->messenger->emitEvent((int) $call->caller_id, (int) $call->conversation_id, 'call.ended', $payload, false);
         $this->messenger->emitEvent((int) $call->callee_id, (int) $call->conversation_id, 'call.ended', $payload, false);
 
-        if ((int) $user->id !== (int) $call->callee_id) {
-            dispatch(new \App\Jobs\SendMessengerWebPushJob(
-                (int) $call->conversation_id,
-                [(int) $call->callee_id],
-                [
-                    'type' => 'call.ended',
-                    'call_uuid' => (string) $call->call_uuid,
-                    'conversation_id' => (int) $call->conversation_id,
-                ]
-            ))->afterResponse();
-        }
+        // Always push call.ended with the same WebPush Topic as call.incoming so
+        // push servers coalesce/drop pending offline call.incoming payloads AND
+        // dismiss any ringing notification across all callee devices.
+        dispatch(new \App\Jobs\SendMessengerWebPushJob(
+            (int) $call->conversation_id,
+            [(int) $call->callee_id],
+            [
+                'type' => 'call.ended',
+                'call_uuid' => (string) $call->call_uuid,
+                'conversation_id' => (int) $call->conversation_id,
+                'status' => (string) $newStatus,
+                'topic' => self::webPushTopic((string) $call->call_uuid),
+                'ttl' => 300,
+            ]
+        ))->afterResponse();
 
         $this->postCallSystemMessage($call);
 
@@ -648,13 +659,71 @@ class CallService
         );
     }
 
+    public static function signPushStatus(string $callUuid, int $userId, int $expires): string
+    {
+        return hash_hmac(
+            'sha256',
+            "call-status:{$callUuid}:{$userId}:{$expires}",
+            (string) config('app.key')
+        );
+    }
+
+    public static function webPushTopic(string $callUuid): string
+    {
+        $compact = preg_replace('/[^A-Za-z0-9_-]/', '', $callUuid) ?? '';
+
+        return 'call_' . substr($compact, 0, 27);
+    }
+
+    /**
+     * Authoritative check used by Service Worker right before displaying an incoming call push.
+     *
+     * @return array{alive: bool, status: string}
+     */
+    public function getPushCallStatus(string $callUuid, int $userId): array
+    {
+        $call = MessengerCall::query()->where('call_uuid', $callUuid)->first();
+        if (! $call || (int) $call->callee_id !== $userId) {
+            return [
+                'alive' => false,
+                'status' => $call ? (string) $call->status : 'not_found',
+            ];
+        }
+
+        $ringTimeout = max(15, (int) config('messenger_calls.ring_timeout_seconds', 45));
+        if ($call->status === MessengerCall::STATUS_RINGING) {
+            if ($call->started_at && $call->started_at->lte(now()->subSeconds($ringTimeout + 5))) {
+                $call->update([
+                    'status' => MessengerCall::STATUS_MISSED,
+                    'ended_at' => now(),
+                    'end_reason' => 'timeout',
+                ]);
+
+                return [
+                    'alive' => false,
+                    'status' => MessengerCall::STATUS_MISSED,
+                ];
+            }
+
+            return [
+                'alive' => true,
+                'status' => MessengerCall::STATUS_RINGING,
+            ];
+        }
+
+        return [
+            'alive' => false,
+            'status' => (string) $call->status,
+        ];
+    }
+
     /**
      * @return array<string, mixed>
      */
     public function getCallForParticipant(User $user, string $callUuid): array
     {
         $call = $this->findCallForParticipant($user, $callUuid);
-        $ringTimeout = max(15, (int) config('messenger.calls.ring_timeout_seconds', 45));
+        $ringTimeout = max(15, (int) config('messenger_calls.ring_timeout_seconds', 45));
 
         return [
             'call' => $this->serializeCall($call),

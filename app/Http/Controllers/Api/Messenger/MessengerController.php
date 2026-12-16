@@ -1197,6 +1197,226 @@ class MessengerController extends Controller
         ]);
     }
 
+    public function pushAvatar(Request $request)
+    {
+        $uid = (int) $request->query('uid', 0);
+        $name = (string) $request->query('name', '?');
+        $sig = (string) $request->query('sig', '');
+
+        if ($uid <= 0 || $sig === '' || ! hash_equals(\App\Jobs\SendMessengerWebPushJob::signPushAvatar($uid, $name), $sig)) {
+            return $this->avatarInitials($request);
+        }
+
+        $user = \App\Models\User::query()->find($uid);
+        $pic = trim((string) ($user?->profile_pic ?? ''));
+        if ($pic !== '' && ! str_contains($pic, 'avatar/default')) {
+            $png = $this->renderCircularPhotoAvatar($pic);
+            if ($png !== null) {
+                return response($png, 200, [
+                    'Content-Type' => 'image/png',
+                    'Cache-Control' => 'public, max-age=86400',
+                ]);
+            }
+        }
+
+        return $this->avatarInitials($request);
+    }
+
+    protected function renderCircularPhotoAvatar(string $pic): ?string
+    {
+        $bytes = null;
+        $path = $pic;
+        if (str_starts_with($pic, 'http://') || str_starts_with($pic, 'https://')) {
+            $appHost = parse_url((string) config('app.url'), PHP_URL_HOST);
+            $picHost = parse_url($pic, PHP_URL_HOST);
+            if ($appHost && $picHost && strcasecmp($appHost, $picHost) === 0) {
+                $path = (string) parse_url($pic, PHP_URL_PATH);
+            } else {
+                $path = '';
+            }
+        }
+
+        $rel = ltrim($path, '/');
+        if ($rel !== '' && ! str_contains($rel, '..')) {
+            $candidates = [public_path($rel)];
+            if (str_starts_with($rel, 'storage/')) {
+                $candidates[] = storage_path('app/public/' . substr($rel, 8));
+            }
+            foreach ($candidates as $file) {
+                if ($file && is_file($file) && is_readable($file)) {
+                    $bytes = @file_get_contents($file);
+                    if ($bytes) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (! $bytes) {
+            return null;
+        }
+
+        $src = @imagecreatefromstring($bytes);
+        if (! $src) {
+            return null;
+        }
+
+        $srcW = imagesx($src);
+        $srcH = imagesy($src);
+        if ($srcW <= 0 || $srcH <= 0) {
+            imagedestroy($src);
+            return null;
+        }
+
+        $canvasSize = 192;
+        $circleDia = 128; // Compact circular icon with clean 32px transparent margin
+        $offset = (int) (($canvasSize - $circleDia) / 2);
+
+        $cropSize = min($srcW, $srcH);
+        $cropX = (int) (($srcW - $cropSize) / 2);
+        $cropY = (int) (($srcH - $cropSize) / 2);
+
+        $scaled = imagecreatetruecolor($circleDia, $circleDia);
+        imagealphablending($scaled, false);
+        imagesavealpha($scaled, true);
+        imagecopyresampled($scaled, $src, 0, 0, $cropX, $cropY, $circleDia, $circleDia, $cropSize, $cropSize);
+        imagedestroy($src);
+
+        $out = imagecreatetruecolor($canvasSize, $canvasSize);
+        imagealphablending($out, false);
+        imagesavealpha($out, true);
+        $transparent = imagecolorallocatealpha($out, 0, 0, 0, 127);
+        imagefill($out, 0, 0, $transparent);
+
+        $r = $circleDia / 2.0;
+        $cx = $r - 0.5;
+        $cy = $r - 0.5;
+        for ($y = 0; $y < $circleDia; $y++) {
+            for ($x = 0; $x < $circleDia; $x++) {
+                $dx = $x - $cx;
+                $dy = $y - $cy;
+                $dist = sqrt($dx * $dx + $dy * $dy);
+                if ($dist > $r + 0.5) {
+                    continue;
+                }
+                $rgba = imagecolorat($scaled, $x, $y);
+                $red = ($rgba >> 16) & 0xFF;
+                $green = ($rgba >> 8) & 0xFF;
+                $blue = $rgba & 0xFF;
+                $srcAlpha = ($rgba >> 24) & 0x7F;
+                if ($dist <= $r - 0.5) {
+                    $alpha = $srcAlpha;
+                } else {
+                    $coverage = max(0.0, min(1.0, ($r + 0.5) - $dist));
+                    $edgeAlpha = (int) round(127 - (127 - $srcAlpha) * $coverage);
+                    $alpha = max(0, min(127, $edgeAlpha));
+                }
+                $col = imagecolorallocatealpha($out, $red, $green, $blue, $alpha);
+                imagesetpixel($out, $offset + $x, $offset + $y, $col);
+            }
+        }
+        imagedestroy($scaled);
+
+        ob_start();
+        imagepng($out);
+        $png = (string) ob_get_clean();
+        imagedestroy($out);
+
+        return $png !== '' ? $png : null;
+    }
+
+    public function avatarInitials(Request $request)
+    {
+        $rawName = trim((string) $request->query('name', '?'));
+        $rawName = ltrim($rawName, '@');
+        $parts = preg_split('/\s+/u', $rawName, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $firstWord = $parts[0] ?? '';
+        $lastWord = count($parts) >= 2 ? $parts[count($parts) - 1] : '';
+
+        $firstChar = static function (string $s): string {
+            if ($s === '') {
+                return '';
+            }
+            if (preg_match('/[\p{L}\p{N}]/u', $s, $m)) {
+                return mb_strtoupper($m[0], 'UTF-8');
+            }
+            return mb_strtoupper(mb_substr($s, 0, 1, 'UTF-8'), 'UTF-8');
+        };
+
+        $a = $firstChar($firstWord);
+        $b = $firstChar($lastWord);
+        if ($a !== '' && $b !== '') {
+            $initials = "{$a} {$b}";
+        } elseif ($a !== '') {
+            $rest = $firstChar(mb_substr($firstWord, 1, null, 'UTF-8'));
+            $initials = $rest !== '' ? "{$a} {$rest}" : $a;
+        } else {
+            $initials = '?';
+        }
+
+        $palette = [
+            [59, 130, 246],
+            [16, 185, 129],
+            [245, 158, 11],
+            [236, 72, 153],
+            [139, 92, 246],
+            [6, 182, 212],
+            [239, 68, 68],
+        ];
+        $hash = crc32($rawName !== '' ? $rawName : '?');
+        [$r, $g, $bCol] = $palette[abs($hash) % count($palette)];
+
+        $size = 192;
+        $circleDia = 128; // Compact circular icon with clean 32px transparent margin
+        $img = imagecreatetruecolor($size, $size);
+        imagesavealpha($img, true);
+        $transparent = imagecolorallocatealpha($img, 0, 0, 0, 127);
+        imagefill($img, 0, 0, $transparent);
+
+        $bg = imagecolorallocate($img, $r, $g, $bCol);
+        imagefilledellipse($img, (int) ($size / 2), (int) ($size / 2), $circleDia, $circleDia, $bg);
+
+        $white = imagecolorallocate($img, 255, 255, 255);
+        $fontCandidates = [
+            storage_path('fonts/BZar.ttf'),
+            public_path('storage/certificates/fonts/bzar.ttf'),
+            public_path('storage/certificates/fonts/bnazanin.ttf'),
+        ];
+        $fontPath = null;
+        foreach ($fontCandidates as $cand) {
+            if ($cand && is_file($cand)) {
+                $fontPath = $cand;
+                break;
+            }
+        }
+
+        if ($fontPath && function_exists('imagettftext')) {
+            $fontSize = mb_strlen($initials, 'UTF-8') > 2 ? 40 : 46;
+            $bbox = @imagettfbbox($fontSize, 0, $fontPath, $initials);
+            if (is_array($bbox)) {
+                $tw = abs($bbox[2] - $bbox[0]);
+                $th = abs($bbox[7] - $bbox[1]);
+                $x = (int) round(($size - $tw) / 2 - $bbox[0]);
+                $y = (int) round(($size + $th) / 2 - $bbox[1] - ($bbox[7] + $bbox[1]) / 2);
+                @imagettftext($img, $fontSize, 0, $x, $y, $white, $fontPath, $initials);
+            } else {
+                imagestring($img, 5, 86, 88, $initials, $white);
+            }
+        } else {
+            imagestring($img, 5, 86, 88, $initials, $white);
+        }
+
+        ob_start();
+        imagepng($img);
+        $png = (string) ob_get_clean();
+        imagedestroy($img);
+
+        return response($png, 200, [
+            'Content-Type' => 'image/png',
+            'Cache-Control' => 'public, max-age=86400',
+        ]);
+    }
+
     public function getSettings(Request $request): JsonResponse
     {
         $settings = $this->messenger->getSettings($request->user());
