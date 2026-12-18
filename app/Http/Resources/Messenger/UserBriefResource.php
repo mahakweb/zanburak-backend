@@ -29,6 +29,7 @@ class UserBriefResource extends JsonResource
             'first_name' => $this->first_name,
             'last_name' => $this->last_name,
             'username' => $this->username,
+            'contact_name' => $hasPeerViewer ? $privacy->contactNameFor((int) $viewer->id, (int) $this->id) : null,
             'profile_pic' => $this->profilePhotoVisible($viewer instanceof User ? $viewer : null),
             'last_seen' => $this->lastSeenVisible($viewer instanceof User ? $viewer : null),
             'is_online' => $this->isOnlineVisible($viewer instanceof User ? $viewer : null),

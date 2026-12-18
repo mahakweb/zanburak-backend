@@ -287,6 +287,64 @@ class MessengerController extends Controller
         ]);
     }
 
+    public function bulkConversationAction(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'conversation_ids' => 'required|array|min:1|max:200',
+            'conversation_ids.*' => 'integer|min:1',
+            'action' => 'required|string|in:pin,unpin,archive,unarchive,mute,unmute,read,unread,delete',
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $data['conversation_ids'])));
+        $action = $data['action'];
+        $user = $request->user();
+
+        $conversations = Conversation::query()
+            ->whereIn('id', $ids)
+            ->get()
+            ->keyBy('id');
+
+        $results = [];
+        foreach ($ids as $cid) {
+            $conversation = $conversations->get($cid);
+            if (! $conversation) {
+                continue;
+            }
+            try {
+                if ($action === 'pin' || $action === 'unpin') {
+                    $pinned = $action === 'pin';
+                    $pinnedAt = $this->messenger->pinConversation($user, $conversation, $pinned);
+                    $results[$cid] = ['ok' => true, 'pinned' => $pinned, 'pinned_at' => $pinnedAt];
+                } elseif ($action === 'archive' || $action === 'unarchive') {
+                    $archived = $action === 'archive';
+                    $archivedAt = $this->messenger->archiveConversation($user, $conversation, $archived);
+                    $results[$cid] = ['ok' => true, 'archived' => $archived, 'archived_at' => $archivedAt];
+                } elseif ($action === 'mute' || $action === 'unmute') {
+                    $mute = $action === 'mute';
+                    $this->messenger->muteConversation($user, $conversation, $mute);
+                    $results[$cid] = ['ok' => true, 'mute' => $mute];
+                } elseif ($action === 'read') {
+                    $this->messenger->markRead($user, $conversation);
+                    $results[$cid] = ['ok' => true];
+                } elseif ($action === 'unread') {
+                    $this->messenger->markUnread($user, $conversation);
+                    $results[$cid] = ['ok' => true];
+                } elseif ($action === 'delete') {
+                    $this->messenger->deleteConversation($user, $conversation);
+                    $results[$cid] = ['ok' => true];
+                }
+            } catch (\Throwable $e) {
+                // Skip unauthorized/saved rows without aborting the rest of the batch.
+            }
+        }
+
+        return response()->json([
+            'ok' => true,
+            'action' => $action,
+            'results' => $results,
+        ]);
+    }
+
     public function messages(Request $request, Conversation $conversation): JsonResponse
     {
         $perPage = $request->integer('per_page');

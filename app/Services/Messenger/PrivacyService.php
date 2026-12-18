@@ -210,11 +210,51 @@ class PrivacyService
     public function invalidateUser(int $userId): void
     {
         Cache::forget($this->contactsCacheKey($userId));
+        Cache::forget($this->contactNamesCacheKey($userId));
         Cache::forget($this->blockedCacheKey($userId));
         foreach (self::KEYS as $key) {
             Cache::forget($this->exceptionsCacheKey($userId, $key));
         }
         $this->memo = [];
+    }
+
+    public function contactNameFor(int $ownerId, int $targetUserId): ?string
+    {
+        if ($ownerId <= 0 || $targetUserId <= 0 || $ownerId === $targetUserId) {
+            return null;
+        }
+        $map = $this->contactNamesOf($ownerId);
+        $name = $map[$targetUserId] ?? null;
+
+        return is_string($name) && $name !== '' ? $name : null;
+    }
+
+    /**
+     * @return array<int, string> contact_user_id => saved contact name
+     */
+    protected function contactNamesOf(int $ownerId): array
+    {
+        $memoKey = 'contact_names:'.$ownerId;
+        if (isset($this->memo[$memoKey])) {
+            return $this->memo[$memoKey];
+        }
+
+        $rows = Cache::remember($this->contactNamesCacheKey($ownerId), self::TTL_SECONDS, function () use ($ownerId) {
+            return Contact::query()
+                ->where('user_id', $ownerId)
+                ->pluck('name', 'contact_user_id')
+                ->all();
+        });
+
+        $map = [];
+        foreach ($rows as $cid => $name) {
+            $trimmed = trim((string) $name);
+            if ($trimmed !== '') {
+                $map[(int) $cid] = $trimmed;
+            }
+        }
+
+        return $this->memo[$memoKey] = $map;
     }
 
     public function hasBlocked(int $ownerId, int $targetId): bool
@@ -346,6 +386,11 @@ class PrivacyService
     protected function contactsCacheKey(int $userId): string
     {
         return "messenger:privacy:contacts:{$userId}";
+    }
+
+    protected function contactNamesCacheKey(int $userId): string
+    {
+        return "messenger:privacy:contact_names:{$userId}";
     }
 
     protected function exceptionsCacheKey(int $userId, string $key): string

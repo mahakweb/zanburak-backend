@@ -182,7 +182,7 @@ class CallController extends Controller
     public function signal(Request $request, string $callUuid): JsonResponse
     {
         $data = $request->validate([
-            'signal_type' => 'required|in:offer,answer,ice,renegotiate',
+            'signal_type' => 'required|in:offer,answer,ice,renegotiate,network_state',
             'payload' => 'required|array',
         ]);
 

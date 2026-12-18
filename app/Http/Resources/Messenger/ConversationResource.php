@@ -71,7 +71,7 @@ class ConversationResource extends JsonResource
                 function () use ($me) {
                     $other = $this->otherUser($me);
 
-                    return $other ? new UserBriefResource($other) : null;
+                    return $other ? (new UserBriefResource($other))->forViewer($me) : null;
                 }
             ),
             'pivot' => $this->when(

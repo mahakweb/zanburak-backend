@@ -3633,7 +3633,7 @@ class MessengerService
                     'for_both' => $forBoth,
                     'config' => null,
                 ],
-                false
+                true
             );
 
             return ['config' => null, 'for_both' => false];
@@ -3675,7 +3675,7 @@ class MessengerService
                 'for_both' => $forBoth,
                 'config' => $config,
             ],
-            false
+            true
         );
 
         return [

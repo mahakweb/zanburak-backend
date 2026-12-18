@@ -305,7 +305,7 @@ class GroupChannelService
             if ($until === null || $until === '') {
                 $updates['messages_locked_until'] = null;
             } else {
-                $parsed = Carbon::parse($until);
+                $parsed = Carbon::parse($until)->timezone(config('app.timezone', 'Asia/Tehran'));
                 if ($parsed->isPast()) {
                     throw new \InvalidArgumentException('Lock until must be in the future');
                 }
