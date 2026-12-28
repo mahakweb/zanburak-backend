@@ -22,7 +22,7 @@ class LinkPreviewService
             return null;
         }
 
-        $cacheKey = 'messenger:link_preview:v2:'.sha1($url);
+        $cacheKey = 'messenger:link_preview:v3:'.sha1($url);
         $cached = Cache::get($cacheKey);
         if (is_array($cached)) {
             return $cached;
@@ -38,52 +38,83 @@ class LinkPreviewService
 
     protected function fetchUncached(string $url): ?array
     {
-        try {
-            $response = Http::withHeaders([
-                'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-                'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language' => 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
-            ])
-                ->connectTimeout(4)
-                ->timeout(7)
-                ->withOptions([
-                    'allow_redirects' => [
-                        'max' => 3,
-                        'strict' => false,
-                        'referer' => false,
-                        'track_redirects' => true,
-                    ],
+        $userAgents = [
+            'TelegramBot (like TwitterBot)',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        ];
+
+        foreach ($userAgents as $idx => $ua) {
+            try {
+                $response = Http::withHeaders([
+                    'User-Agent' => $ua,
+                    'Accept' => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'Accept-Language' => 'fa-IR,fa;q=0.9,en-US;q=0.8,en;q=0.7',
                 ])
-                ->get($url);
+                    ->connectTimeout(4)
+                    ->timeout(7)
+                    ->withOptions([
+                        'allow_redirects' => [
+                            'max' => 4,
+                            'strict' => false,
+                            'referer' => false,
+                            'track_redirects' => true,
+                        ],
+                    ])
+                    ->get($url);
 
-            if (! $response->successful()) {
-                return null;
-            }
-
-            $contentType = strtolower((string) $response->header('Content-Type'));
-            if ($contentType !== '' && ! str_contains($contentType, 'text/html') && ! str_contains($contentType, 'application/xhtml')) {
-                return null;
-            }
-
-            $body = substr((string) $response->body(), 0, self::MAX_BODY_BYTES);
-            if ($body === '') {
-                return null;
-            }
-
-            $finalUrl = $url;
-            $redirects = $response->header('X-Guzzle-Redirect-History');
-            if (is_string($redirects) && $redirects !== '') {
-                $parts = array_map('trim', explode(',', $redirects));
-                $last = end($parts);
-                if (is_string($last) && $this->isAllowedUrl($last)) {
-                    $finalUrl = $last;
+                if (! $response->successful()) {
+                    continue;
                 }
-            }
 
-            return $this->parseHtmlMeta($body, $finalUrl);
-        } catch (\Throwable $e) {
-            return null;
+                $finalUrl = $url;
+                $redirects = $response->header('X-Guzzle-Redirect-History');
+                if (is_string($redirects) && $redirects !== '') {
+                    $parts = array_map('trim', explode(',', $redirects));
+                    $last = end($parts);
+                    if (is_string($last) && $this->isAllowedUrl($last)) {
+                        $finalUrl = $last;
+                    }
+                }
+
+                $contentType = strtolower((string) $response->header('Content-Type'));
+                if (str_starts_with($contentType, 'image/')) {
+                    $parsedBase = parse_url($finalUrl);
+                    $host = is_array($parsedBase) ? preg_replace('/^www\./i', '', (string) ($parsedBase['host'] ?? '')) : '';
+                    $pathName = basename((string) ($parsedBase['path'] ?? ''));
+
+                    return [
+                        'url' => $finalUrl,
+                        'site_name' => $host !== '' ? $host : null,
+                        'title' => $pathName !== '' && $pathName !== '/' ? $pathName : 'Image',
+                        'description' => null,
+                        'image' => $finalUrl,
+                        'favicon' => $host !== '' && isset($parsedBase['scheme']) ? "{$parsedBase['scheme']}://{$parsedBase['host']}/favicon.ico" : null,
+                    ];
+                }
+
+                if ($contentType !== '' && ! str_contains($contentType, 'text/html') && ! str_contains($contentType, 'application/xhtml')) {
+                    return null;
+                }
+
+                $body = substr((string) $response->body(), 0, self::MAX_BODY_BYTES);
+                if ($body === '') {
+                    continue;
+                }
+
+                $parsed = $this->parseHtmlMeta($body, $finalUrl);
+                // If TelegramBot got rich OG metadata (or it's the last UA), return it.
+                if ($parsed !== null && (! empty($parsed['image']) || ! empty($parsed['description']) || $idx === count($userAgents) - 1)) {
+                    return $parsed;
+                }
+                if ($parsed !== null && $idx === count($userAgents) - 1) {
+                    return $parsed;
+                }
+            } catch (\Throwable $e) {
+                continue;
+            }
         }
+
+        return null;
     }
 
     protected function parseHtmlMeta(string $html, string $baseUrl): ?array
@@ -140,12 +171,17 @@ class LinkPreviewService
             ?? $metaMap['twitter:image:src']
             ?? null;
 
+        $oembedUrl = null;
         $rawIcon = null;
         foreach ($dom->getElementsByTagName('link') as $link) {
             $rel = strtolower(trim((string) $link->getAttribute('rel')));
+            $typeAttr = strtolower(trim((string) $link->getAttribute('type')));
             $href = trim((string) $link->getAttribute('href'));
             if ($href === '') {
                 continue;
+            }
+            if ($rel === 'alternate' && str_contains($typeAttr, 'json+oembed') && ! $oembedUrl) {
+                $oembedUrl = $href;
             }
             if (! $rawImage && $rel === 'image_src') {
                 $rawImage = $href;
@@ -154,6 +190,41 @@ class LinkPreviewService
                 $rawIcon = $href;
                 if ($rel === 'icon' || $rel === 'shortcut icon') {
                     break;
+                }
+            }
+        }
+
+        // JSON-LD fallback from full HTML for SPAs / e-commerce / video pages.
+        if (! $rawImage || ! $description || ! $title) {
+            $ld = $this->extractJsonLdMeta($html);
+            if (! $title && ! empty($ld['title'])) {
+                $title = $ld['title'];
+            }
+            if (! $description && ! empty($ld['description'])) {
+                $description = $ld['description'];
+            }
+            if (! $rawImage && ! empty($ld['image'])) {
+                $rawImage = $ld['image'];
+            }
+        }
+
+        // oEmbed fallback (including Aparat video links if OG image/title missing).
+        if ((! $rawImage || ! $title) && ($oembedUrl || preg_match('/^https?:\/\/(?:www\.)?aparat\.com\/v\//i', $baseUrl))) {
+            $resolvedOembed = $oembedUrl
+                ? $this->resolveUrl($oembedUrl, $baseUrl)
+                : 'https://www.aparat.com/oembed?url='.rawurlencode($baseUrl);
+            if ($resolvedOembed && $this->isAllowedUrl($resolvedOembed)) {
+                $oe = $this->fetchOembed($resolvedOembed);
+                if (is_array($oe)) {
+                    if (! empty($oe['title']) && (! $title || str_contains($title, 'آپارات - سرویس اشتراک ویدیو'))) {
+                        $title = (string) $oe['title'];
+                    }
+                    if (! $rawImage && ! empty($oe['thumbnail_url'])) {
+                        $rawImage = (string) $oe['thumbnail_url'];
+                    }
+                    if (! $siteName && ! empty($oe['provider_name'])) {
+                        $siteName = (string) $oe['provider_name'];
+                    }
                 }
             }
         }
@@ -179,6 +250,62 @@ class LinkPreviewService
             'image' => $image,
             'favicon' => $favicon,
         ];
+    }
+
+    protected function extractJsonLdMeta(string $html): array
+    {
+        $out = ['title' => null, 'description' => null, 'image' => null];
+        if (! preg_match_all('/<script[^>]+type=["\']application\/ld\+json["\'][^>]*>(.*?)<\/script>/is', $html, $matches)) {
+            return $out;
+        }
+        foreach ($matches[1] as $rawJson) {
+            $decoded = json_decode(trim((string) $rawJson), true);
+            if (! is_array($decoded)) {
+                continue;
+            }
+            $nodes = isset($decoded['@graph']) && is_array($decoded['@graph']) ? $decoded['@graph'] : [$decoded];
+            foreach ($nodes as $node) {
+                if (! is_array($node)) {
+                    continue;
+                }
+                if (! $out['title']) {
+                    $out['title'] = $node['headline'] ?? $node['name'] ?? null;
+                }
+                if (! $out['description']) {
+                    $out['description'] = $node['description'] ?? null;
+                }
+                if (! $out['image']) {
+                    $img = $node['thumbnailUrl'] ?? $node['image'] ?? null;
+                    if (is_array($img)) {
+                        $img = $img['url'] ?? $img[0] ?? null;
+                    }
+                    if (is_string($img) && $img !== '') {
+                        $out['image'] = $img;
+                    }
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    protected function fetchOembed(string $oembedUrl): ?array
+    {
+        try {
+            $res = Http::withHeaders([
+                'User-Agent' => 'TelegramBot (like TwitterBot)',
+                'Accept' => 'application/json',
+            ])->connectTimeout(3)->timeout(5)->get($oembedUrl);
+
+            if (! $res->successful()) {
+                return null;
+            }
+            $data = $res->json();
+
+            return is_array($data) ? $data : null;
+        } catch (\Throwable $e) {
+            return null;
+        }
     }
 
     protected function cleanText(?string $text, int $maxLen): ?string

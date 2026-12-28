@@ -33,6 +33,15 @@ class SendMessengerWebPushJob
         );
     }
 
+    public static function signReadStatus(int $conversationId, int $messageId, int $userId, int $expires): string
+    {
+        return hash_hmac(
+            'sha256',
+            "push-read:{$conversationId}:{$messageId}:{$userId}:{$expires}",
+            (string) config('app.key')
+        );
+    }
+
     public static function resolveUserIcon(?User $user, string $displayName): string
     {
         $baseUrl = rtrim((string) config('app.url'), '/');
@@ -141,30 +150,41 @@ class SendMessengerWebPushJob
 
             $defaultJsonPayload = json_encode($basePayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
+            $messageId = isset($basePayload['message_id']) ? (int) $basePayload['message_id'] : 0;
+            $readExpires = time() + 172800; // 48h
+
             foreach ($subscriptions as $sub) {
                 if (! $sub->endpoint || ! $sub->public_key || ! $sub->auth_token) {
                     continue;
                 }
 
                 $customName = trim((string) ($contactNamesByRecipient[$sub->user_id] ?? ''));
-                if ($customName !== '') {
+                $needsSubCustom = $customName !== '' || $messageId > 0;
+                if ($needsSubCustom) {
                     $subPayload = $basePayload;
-                    if (isset($subPayload['title'])) {
-                        $subPayload['title'] = $groupTitle !== '' ? "{$customName} ({$groupTitle})" : $customName;
-                    }
-                    if (isset($subPayload['icon'])) {
-                        if (str_contains((string) $subPayload['icon'], '/push-avatar') && $senderId > 0) {
-                            $ver = str_contains((string) $subPayload['icon'], '&v=init') ? 'init' : 'pic';
-                            if ($ver === 'init') {
-                                $sig = self::signPushAvatar($senderId, $customName);
-                                $subPayload['icon'] = rtrim((string) config('app.url'), '/')
-                                    . '/api/messenger/push-avatar?uid=' . $senderId
-                                    . '&name=' . rawurlencode($customName)
-                                    . '&v=init&sig=' . $sig;
-                            }
-                        } elseif (str_contains((string) $subPayload['icon'], '/avatar-initials')) {
-                            $subPayload['icon'] = rtrim((string) config('app.url'), '/') . '/api/messenger/avatar-initials?name=' . rawurlencode($customName);
+                    if ($customName !== '') {
+                        if (isset($subPayload['title'])) {
+                            $subPayload['title'] = $groupTitle !== '' ? "{$customName} ({$groupTitle})" : $customName;
                         }
+                        if (isset($subPayload['icon'])) {
+                            if (str_contains((string) $subPayload['icon'], '/push-avatar') && $senderId > 0) {
+                                $ver = str_contains((string) $subPayload['icon'], '&v=init') ? 'init' : 'pic';
+                                if ($ver === 'init') {
+                                    $sig = self::signPushAvatar($senderId, $customName);
+                                    $subPayload['icon'] = rtrim((string) config('app.url'), '/')
+                                        . '/api/messenger/push-avatar?uid=' . $senderId
+                                        . '&name=' . rawurlencode($customName)
+                                        . '&v=init&sig=' . $sig;
+                                }
+                            } elseif (str_contains((string) $subPayload['icon'], '/avatar-initials')) {
+                                $subPayload['icon'] = rtrim((string) config('app.url'), '/') . '/api/messenger/avatar-initials?name=' . rawurlencode($customName);
+                            }
+                        }
+                    }
+                    if ($messageId > 0 && empty($subPayload['read_status_url'])) {
+                        $sig = self::signReadStatus($this->conversationId, $messageId, (int) $sub->user_id, $readExpires);
+                        $subPayload['read_status_url'] = rtrim((string) config('app.url'), '/')
+                            . "/api/messenger/conversations/{$this->conversationId}/push-read-status?mid={$messageId}&uid={$sub->user_id}&expires={$readExpires}&sig={$sig}";
                     }
                     $subJson = json_encode($subPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 } else {

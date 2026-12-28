@@ -1217,6 +1217,20 @@ class MessengerController extends Controller
         return response()->json(['updated' => $updated]);
     }
 
+    public function messageReads(Request $request, Message $message): JsonResponse
+    {
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = max(1, min(50, (int) $request->query('per_page', 20)));
+
+        try {
+            $result = $this->messenger->getMessageReads($request->user(), $message, $page, $perPage);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+
+        return response()->json($result);
+    }
+
     public function markUnread(Request $request, Conversation $conversation): JsonResponse
     {
         try {
@@ -1253,6 +1267,63 @@ class MessengerController extends Controller
         return response()->json([
             'unread_count' => $this->messenger->totalUnreadCount($request->user()),
         ]);
+    }
+
+    public function pushReadStatus(Request $request, Conversation $conversation): JsonResponse
+    {
+        $uid = (int) $request->query('uid', 0);
+        $mid = (int) $request->query('mid', 0);
+        $expires = (int) $request->query('expires', 0);
+        $sig = (string) $request->query('sig', '');
+
+        if ($uid <= 0 || $mid <= 0 || $sig === '') {
+            return response()->json(['already_read' => true, 'status' => 'invalid'], 403);
+        }
+
+        $expected = \App\Jobs\SendMessengerWebPushJob::signReadStatus((int) $conversation->id, $mid, $uid, $expires);
+        if (! hash_equals($expected, $sig)) {
+            return response()->json(['already_read' => true, 'status' => 'invalid_signature'], 403);
+        }
+
+        if ($expires < time()) {
+            return response()->json(['already_read' => true, 'status' => 'expired'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        $cu = \Illuminate\Support\Facades\DB::table('conversation_user')
+            ->where('conversation_id', $conversation->id)
+            ->where('user_id', $uid)
+            ->first();
+
+        if (! $cu || $cu->deleted_at !== null || ! ($cu->is_active ?? true) || ($cu->is_banned ?? false)) {
+            return response()->json(['already_read' => true, 'status' => 'inactive'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        if ((int) ($cu->last_read_message_id ?? 0) >= $mid) {
+            return response()->json(['already_read' => true, 'status' => 'read'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        $msg = Message::query()->find($mid);
+        if (! $msg || $msg->deleted_at !== null) {
+            return response()->json(['already_read' => true, 'status' => 'missing'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        if ($conversation->isPrivate() && $msg->read_at !== null) {
+            return response()->json(['already_read' => true, 'status' => 'read'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        if ($cu->last_read_at && $msg->created_at
+            && \Carbon\Carbon::parse($cu->last_read_at)->gte(\Carbon\Carbon::parse($msg->created_at))) {
+            return response()->json(['already_read' => true, 'status' => 'read'])
+                ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
+        }
+
+        return response()->json(['already_read' => false, 'status' => 'unread'])
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
 
     public function pushAvatar(Request $request)

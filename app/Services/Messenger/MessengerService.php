@@ -2805,6 +2805,89 @@ class MessengerService
         });
     }
 
+    public function getMessageReads(User $user, Message $message, int $page = 1, int $perPage = 20): array
+    {
+        $conversation = $message->conversation ?? Conversation::findOrFail($message->conversation_id);
+        $this->assertParticipant($user, $conversation);
+
+        $page = max(1, $page);
+        $perPage = max(1, min(50, $perPage));
+
+        if (! $conversation->isGroup() || (int) $message->user_id !== (int) $user->id) {
+            return ['count' => 0, 'readers' => [], 'page' => $page, 'per_page' => $perPage, 'has_more' => false];
+        }
+
+        $msgId = (int) $message->id;
+        $msgCreatedAt = $message->created_at;
+
+        $baseQuery = DB::table('conversation_user')
+            ->join('users', 'users.id', '=', 'conversation_user.user_id')
+            ->where('conversation_user.conversation_id', $conversation->id)
+            ->where('conversation_user.user_id', '!=', (int) $message->user_id)
+            ->whereNull('conversation_user.deleted_at')
+            ->where('conversation_user.is_active', true)
+            ->where('conversation_user.is_banned', false)
+            ->where(function ($q) use ($msgId, $msgCreatedAt) {
+                $q->where('conversation_user.last_read_message_id', '>=', $msgId);
+                if ($msgCreatedAt) {
+                    $q->orWhere(function ($ts) use ($msgCreatedAt) {
+                        $ts->whereNotNull('conversation_user.last_read_at')
+                            ->where('conversation_user.last_read_at', '>=', $msgCreatedAt);
+                    });
+                }
+            });
+
+        $totalCount = (clone $baseQuery)->count();
+        if ($totalCount === 0) {
+            return ['count' => 0, 'readers' => [], 'page' => $page, 'per_page' => $perPage, 'has_more' => false];
+        }
+
+        $offset = ($page - 1) * $perPage;
+        $rows = (clone $baseQuery)
+            ->orderByDesc('conversation_user.last_read_at')
+            ->orderBy('users.id')
+            ->offset($offset)
+            ->limit($perPage)
+            ->get([
+                'users.id',
+                'users.first_name',
+                'users.last_name',
+                'users.username',
+                'users.profile_pic',
+                'conversation_user.last_read_at',
+            ]);
+
+        $contactNames = Contact::query()
+            ->where('user_id', $user->id)
+            ->whereIn('contact_user_id', $rows->pluck('id')->all())
+            ->pluck('name', 'contact_user_id');
+
+        $readers = $rows->map(function ($r) use ($contactNames) {
+            $uid = (int) $r->id;
+            $savedName = $contactNames[$uid] ?? null;
+            $fullName = trim(($r->first_name ?? '').' '.($r->last_name ?? ''));
+            $displayName = $savedName ?: ($fullName !== '' ? $fullName : ($r->username ? "@{$r->username}" : (string) $uid));
+
+            return [
+                'id' => $uid,
+                'name' => $displayName,
+                'first_name' => $r->first_name,
+                'last_name' => $r->last_name,
+                'username' => $r->username,
+                'profile_pic' => $r->profile_pic,
+                'read_at' => $r->last_read_at ? Carbon::parse($r->last_read_at)->toIso8601String() : null,
+            ];
+        })->values()->all();
+
+        return [
+            'count' => (int) $totalCount,
+            'readers' => $readers,
+            'page' => $page,
+            'per_page' => $perPage,
+            'has_more' => ($offset + count($readers)) < $totalCount,
+        ];
+    }
+
     public function markRead(User $user, Conversation $conversation): int
     {
         $this->assertParticipant($user, $conversation);
@@ -2829,9 +2912,34 @@ class MessengerService
         }
 
         if (! $hasUnread) {
-            $conversation->users()->updateExistingPivot($user->id, [
-                'marked_unread' => false,
-            ]);
+            $pivotUpdate = ['marked_unread' => false];
+            if ($conversation->isGroup()) {
+                $latestIncomingId = (int) (Message::query()
+                    ->visibleTo($user)
+                    ->where('conversation_id', $conversation->id)
+                    ->where('user_id', '!=', $user->id)
+                    ->max('id') ?? 0);
+                if ($this->outbox->isActive()) {
+                    foreach ($this->hotMessagesVisibleTo($user, (int) $conversation->id) as $row) {
+                        if ((int) ($row['user_id'] ?? 0) === (int) $user->id) {
+                            continue;
+                        }
+                        $hid = (int) ($row['id'] ?? 0);
+                        if ($hid > $latestIncomingId) {
+                            $latestIncomingId = $hid;
+                        }
+                    }
+                }
+                $existingPivot = DB::table('conversation_user')
+                    ->where('conversation_id', $conversation->id)
+                    ->where('user_id', $user->id)
+                    ->first(['last_read_message_id', 'last_read_at']);
+                if ($latestIncomingId > (int) ($existingPivot->last_read_message_id ?? 0)) {
+                    $pivotUpdate['last_read_message_id'] = $latestIncomingId;
+                    $pivotUpdate['last_read_at'] = now();
+                }
+            }
+            $conversation->users()->updateExistingPivot($user->id, $pivotUpdate);
 
             return 0;
         }
@@ -4338,6 +4446,7 @@ class MessengerService
             'icon' => \App\Jobs\SendMessengerWebPushJob::resolveUserIcon($author, $senderName),
             'badge' => '/icons/messenger-badge-96.png?v=2',
             'conversation_id' => (int) $conversation->id,
+            'message_id' => (int) $message->id,
             'url' => "/messenger/{$conversation->id}",
             'sender_id' => $senderId,
             'sender_name' => $senderName,

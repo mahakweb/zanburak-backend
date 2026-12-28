@@ -75,11 +75,7 @@ class ProfileController extends Controller
     {
         $user = $request->user();
         $currentUserToken = $user->currentAccessToken();
-        $currentTokenCreatedAt = $this->currentAuthenticationCreatedAt($user, $currentUserToken);
-
         $token_id = $request->input('id');
-        $currentTime = Carbon::now();
-        $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
 
         if (is_string($token_id) && str_starts_with($token_id, 'session:')) {
             $sessionId = substr($token_id, strlen('session:'));
@@ -90,14 +86,6 @@ class ProfileController extends Controller
             $session = $user->sessions()->where('id', $sessionId)->first();
             if (! $session) {
                 return response()->json(['message' => 'Error: Token not found'], 404);
-            }
-
-            $sessionCreatedAt = $session->created_at
-                ? Carbon::parse($session->created_at)
-                : Carbon::createFromTimestamp((int) $session->last_activity);
-
-            if ($diffInHours <= 6 && $sessionCreatedAt <= $currentTokenCreatedAt) {
-                return response()->json(['message' => 'Error: Please use an older session'], 403);
             }
 
             UserLogin::where('user_id', $user->id)
@@ -120,14 +108,13 @@ class ProfileController extends Controller
             return response()->json(['message' => 'Error: Token not found'], 404);
         }
 
+        if ($currentUserToken instanceof PersonalAccessToken && (int) $token_id === (int) $currentUserToken->id) {
+            return response()->json(['message' => 'Error: Cannot terminate current session'], 403);
+        }
+
         $token = $user->tokens()->where('id', (int) $token_id)->first();
         if (! $token) {
             return response()->json(['message' => 'Error: Token not found'], 404);
-        }
-
-        $tokenCreatedAt = Carbon::parse($token->created_at);
-        if ($diffInHours <= 6 && $tokenCreatedAt <= $currentTokenCreatedAt) {
-            return response()->json(['message' => 'Error: Please use an older session'], 403);
         }
 
         $login = UserLogin::where('token_id', $token->id)->latest()->first();
@@ -147,29 +134,6 @@ class ProfileController extends Controller
     {
         $user = $request->user();
         $currentUserToken = $user->currentAccessToken();
-        $currentTokenCreatedAt = $this->currentAuthenticationCreatedAt($user, $currentUserToken);
-
-        $currentTime = Carbon::now();
-        $diffInHours = $currentTime->diffInHours($currentTokenCreatedAt);
-
-        if ($diffInHours <= 6) {
-            $latestToken = $user->tokens()->latest()->first();
-            $latestTokenCreatedAt = $latestToken ? Carbon::parse($latestToken->created_at) : null;
-
-            $otherSessionsQuery = $user->sessions();
-            if ($request->hasSession()) {
-                $otherSessionsQuery->where('id', '!=', $request->session()->getId());
-            }
-            $latestSession = $otherSessionsQuery->orderByDesc('created_at')->first();
-            $latestSessionCreatedAt = $latestSession?->created_at ? Carbon::parse($latestSession->created_at) : null;
-
-            $hasNewerSession = ($latestTokenCreatedAt && $latestTokenCreatedAt > $currentTokenCreatedAt)
-                || ($latestSessionCreatedAt && $latestSessionCreatedAt > $currentTokenCreatedAt);
-
-            if (! $hasNewerSession) {
-                return response()->json(['message' => 'Error: Please use an older session'], 403);
-            }
-        }
 
         $tokensQuery = $user->tokens();
         if ($currentUserToken instanceof PersonalAccessToken) {
@@ -263,21 +227,6 @@ class ProfileController extends Controller
         } catch (\Throwable) {
             return $default;
         }
-    }
-
-    private function currentAuthenticationCreatedAt(User $user, PersonalAccessToken|TransientToken|null $currentToken): Carbon
-    {
-        if ($currentToken instanceof PersonalAccessToken) {
-            return Carbon::parse($currentToken->created_at);
-        }
-
-        $currentLogin = UserLogin::where('user_id', $user->id)
-            ->whereNull('token_id')
-            ->whereNull('logged_out_at')
-            ->latest('logged_in_at')
-            ->first();
-
-        return Carbon::parse($currentLogin?->logged_in_at ?? now());
     }
 
 

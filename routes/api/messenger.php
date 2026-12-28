@@ -21,6 +21,8 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         ->name('calls.push-reject');
     Route::get('/calls/{callUuid}/push-status', [CallController::class, 'pushStatus'])
         ->name('calls.push-status');
+    Route::get('/conversations/{conversation}/push-read-status', [MessengerController::class, 'pushReadStatus'])
+        ->name('conversations.push-read-status');
     Route::get('/avatar-initials', [MessengerController::class, 'avatarInitials'])
         ->name('avatar-initials');
     Route::get('/push-avatar', [MessengerController::class, 'pushAvatar'])
@@ -130,6 +132,7 @@ Route::prefix('messenger')->as('api.messenger.')->group(function () {
         Route::post('/conversations/{conversation}/unpin-all', [MessengerController::class, 'unpinAll'])->middleware('throttle:messenger.destructive')->name('conversations.unpin-all');
         Route::post('/messages/{message}/pin', [MessengerController::class, 'pinMessage'])->middleware('throttle:messenger.destructive')->name('messages.pin');
         Route::delete('/messages/{message}/pin', [MessengerController::class, 'unpinMessage'])->middleware('throttle:messenger.destructive')->name('messages.unpin');
+        Route::get('/messages/{message}/reads', [MessengerController::class, 'messageReads'])->name('messages.reads');
 
         Route::post('/conversations/{conversation}/typing', [MessengerController::class, 'typing'])->middleware('throttle:messenger.typing')->name('conversations.typing');
         Route::post('/conversations/{conversation}/read', [MessengerController::class, 'markRead'])->name('conversations.read');
